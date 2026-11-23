@@ -419,6 +419,58 @@ function buildPanelHtml() {
             </div>
 
             <div class="smarttavern_tab_panel" data-tab="settings">
+                <div class="smarttavern_steps_section_title"><i class="fa-solid fa-feather-pointed"></i><span>Reply style</span></div>
+                <label title="Which point of view the reply is written in. Added last in the reply prompt and to every refinement pass.">Perspective
+                    <select id="smarttavern_replyPerspective">
+                        <option value="off"${settings.replyPerspective === 'off' ? ' selected' : ''}>Off (the model decides)</option>
+                        <option value="first"${settings.replyPerspective === 'first' ? ' selected' : ''}>First person (character narrates as "I")</option>
+                        <option value="second"${settings.replyPerspective === 'second' ? ' selected' : ''}>Second person (addresses you as "you")</option>
+                        <option value="third"${settings.replyPerspective === 'third' ? ' selected' : ''}>Third person (names / he / she / they)</option>
+                    </select>
+                </label>
+                <label title="Target reply size. Refinement passes may not lengthen the reply beyond it; a pass that inflates it past 1.5x the maximum is rejected.">Reply length
+                    <select id="smarttavern_replyLength">
+                        <option value="off"${settings.replyLength === 'off' ? ' selected' : ''}>Off (the model decides)</option>
+                        <option value="short"${settings.replyLength === 'short' ? ' selected' : ''}>Short (80-150 words)</option>
+                        <option value="medium"${settings.replyLength === 'medium' ? ' selected' : ''}>Medium (150-300 words)</option>
+                        <option value="long"${settings.replyLength === 'long' ? ' selected' : ''}>Long (300-600 words)</option>
+                        <option value="custom"${settings.replyLength === 'custom' ? ' selected' : ''}>Custom target</option>
+                    </select>
+                </label>
+                <label class="smarttavern_reply_words" title="Roughly 20% either way is accepted">Custom target (words)
+                    <input id="smarttavern_replyLengthWords" class="text_margin_input" type="number" min="30" max="2000" step="10" value="${settings.replyLengthWords}">
+                </label>
+                <div class="smarttavern_hint">Also available as the {{style}} macro in your own templates.</div>
+
+                <div class="smarttavern_steps_section_title"><i class="fa-solid fa-compress"></i><span>Context mode</span></div>
+                <label title="Standard injects every expansion block, scene facts and directive separately and sends the whole chat. Compact brief distills them (plus the recent chat) into one short brief with a single extra call, and sends only the last few messages.">Context mode
+                    <select id="smarttavern_contextMode">
+                        <option value="standard"${settings.contextMode !== 'brief' ? ' selected' : ''}>Standard (separate blocks, full history)</option>
+                        <option value="brief"${settings.contextMode === 'brief' ? ' selected' : ''}>Compact brief (one curated brief, short history)</option>
+                    </select>
+                </label>
+                <div class="smarttavern_brief_only">
+                    <div class="smarttavern_hint">The character profile is always sent. If the brief call fails, that turn falls back to Standard.</div>
+                    <label title="Hard word cap of the distilled brief">Brief size (words)
+                        <input id="smarttavern_briefMaxWords" class="text_margin_input" type="number" min="60" max="600" step="10" value="${settings.briefMaxWords}">
+                    </label>
+                    <label title="How many of the latest chat messages the reply model still receives; older ones are left out of the prompt only (the chat is never changed)">Messages kept in the prompt
+                        <input id="smarttavern_briefKeepMessages" class="text_margin_input" type="number" min="2" max="40" step="1" value="${settings.briefKeepMessages}">
+                    </label>
+                    <label title="Word budget of the Keep in mind line: the brief call picks 1-3 profile facts that matter for this exact moment (limits, relationships, history, habits, voice quirks) so the reply stays consistent. 0 turns it off.">Profile spotlight (words, 0 = off)
+                        <input id="smarttavern_briefSpotlightWords" class="text_margin_input" type="number" min="0" max="200" step="5" value="${settings.briefSpotlightWords}">
+                    </label>
+                    <div class="smarttavern_hint">The spotlight is counted separately from the brief size. Recently spotlighted facts are not repeated unless the moment needs them again.</div>
+                    <label title="Connection Manager profile for the brief call; empty uses the connection of the expansion steps">Brief connection profile
+                        <select id="smarttavern_briefProfileId" class="smarttavern_profile_select"></select>
+                        <span class="smarttavern_missing_profile" id="smarttavern_brief_missing_profile" title="The pinned connection profile no longer exists — requests fall back to the active connection"><i class="fa-solid fa-triangle-exclamation"></i><span>missing</span></span>
+                    </label>
+                    <label class="checkbox" title="Distill a brief from the recent chat even when no expansion step, scene fact, directive or GM brief exists">
+                        <input id="smarttavern_briefWhenEmpty" type="checkbox" ${settings.briefWhenEmpty !== false ? 'checked' : ''}>
+                        <span>Brief from the chat alone when there are no other inputs</span>
+                    </label>
+                </div>
+
                 <label class="checkbox" title="Refinement runs AFTER generation: each enabled pass audits and edits the fresh reply in order. Only refinement ever veils the reply.">
                     <input id="smarttavern_refinementEnabled" type="checkbox" ${settings.refinementEnabled !== false ? 'checked' : ''}>
                     <span>Enable refinement (post-reply editing)</span>
@@ -660,6 +712,11 @@ const PANEL_CONTROLS = [
     ['smarttavern_storyDirectiveMaxWords', 'storyDirectiveMaxWords', 'number'],
     ['smarttavern_activationScanDepth', 'activationScanDepth', 'number'],
     ['smarttavern_tailMaxTokens', 'tailMaxTokens', 'number'],
+    ['smarttavern_replyLengthWords', 'replyLengthWords', 'number'],
+    ['smarttavern_briefMaxWords', 'briefMaxWords', 'number'],
+    ['smarttavern_briefKeepMessages', 'briefKeepMessages', 'number'],
+    ['smarttavern_briefSpotlightWords', 'briefSpotlightWords', 'number'],
+    ['smarttavern_briefWhenEmpty', 'briefWhenEmpty', 'checkbox'],
     ['smarttavern_sceneTrackerEnabled', 'sceneTrackerEnabled', 'checkbox'],
     ['smarttavern_sceneTrackerEvery', 'sceneTrackerEvery', 'number'],
     ['smarttavern_sceneTrackerLookback', 'sceneTrackerLookback', 'number'],
@@ -725,6 +782,23 @@ function wireGeneralControls() {
         getSettings().sceneTrackerProfileId = String(sceneSelect.value ?? '');
         saveSettings();
     });
+    const briefSelect = $panel().find('#smarttavern_briefProfileId').get(0);
+    briefSelect?.addEventListener('change', () => {
+        getSettings().briefProfileId = String(briefSelect.value ?? '');
+        saveSettings();
+    });
+    for (const [id, key, allowed, fallback] of [
+        ['smarttavern_contextMode', 'contextMode', ['standard', 'brief'], 'standard'],
+        ['smarttavern_replyPerspective', 'replyPerspective', ['off', 'first', 'second', 'third'], 'off'],
+        ['smarttavern_replyLength', 'replyLength', ['off', 'short', 'medium', 'long', 'custom'], 'off'],
+    ]) {
+        const el = $panel().find(`#${id}`).get(0);
+        el?.addEventListener('change', () => {
+            getSettings()[key] = allowed.includes(el.value) ? el.value : fallback;
+            saveSettings();
+            applyModeVisibility();
+        });
+    }
     const sceneTailEl = $panel().find('#smarttavern_sceneInTail').get(0);
     sceneTailEl?.addEventListener('change', () => {
         getSettings().sceneInTail = sceneTailEl.value === 'on' ? 'on' : 'off';
@@ -758,6 +832,8 @@ function applyModeVisibility() {
     $panel().find('.smarttavern_expansion_only').toggle(expansion);
     $panel().find('.smarttavern_refinement_only').toggle(refinement);
     $panel().find('.smarttavern_veil_only').toggle(veiled);
+    $panel().find('.smarttavern_brief_only').toggle(settings.contextMode === 'brief');
+    $panel().find('.smarttavern_reply_words').toggle(settings.replyLength === 'custom');
     $panel().find('#smarttavern_mode_hint').text(
         refinement && expansion
             ? 'Both pipelines run together: expansion injects generated context before the reply; refinement edits the fresh reply afterwards.'
@@ -1299,6 +1375,9 @@ export function refreshProfileSelects() {
     const storySelect = $panel().find('#smarttavern_storyProfileId').get(0);
     if (storySelect) refresh(storySelect, settings.storyProfileId ?? '');
     updateBadge($panel().find('#smarttavern_story_missing_profile'), settings.storyProfileId ?? '');
+    const briefSelect = $panel().find('#smarttavern_briefProfileId').get(0);
+    if (briefSelect) refresh(briefSelect, settings.briefProfileId ?? '');
+    updateBadge($panel().find('#smarttavern_brief_missing_profile'), settings.briefProfileId ?? '');
     const sceneSelect = $panel().find('#smarttavern_sceneTrackerProfileId').get(0);
     if (sceneSelect) refresh(sceneSelect, settings.sceneTrackerProfileId ?? '');
     updateBadge($panel().find('#smarttavern_scene_missing_profile'), settings.sceneTrackerProfileId ?? '');
@@ -1499,6 +1578,11 @@ function renderRunResult(body, result, pipeline) {
         appendSection(body, stepStatsTitle(stat.name || 'Step', stat), stat.cancelled || stat.skipped
             ? `(skipped — kept the last accepted draft)${stat.issues?.length ? '\n' + stat.issues.join('\n') : ''}` : result.stepOutputs?.[stat.name] || '(no output — failed or empty, see browser console)');
     }
+    if (result.compactBrief) {
+        appendSection(body, 'Compact brief (what the reply model was told instead of the blocks below)', result.compactBrief);
+    } else if (result.briefStatus === 'fallback') {
+        appendSection(body, 'Compact brief unavailable', 'The brief call failed or returned nothing usable; the standard context was used for this turn.');
+    }
     if (result.storyDirective) {
         appendSection(body, 'Story directive (what the reply model was told)', result.storyDirective);
     }
@@ -1549,6 +1633,9 @@ function renderRunResult(body, result, pipeline) {
             .map(entry => `— ${entry.title ?? 'Agent'}${entry.text ? ` —\n${entry.text}` : ''}`)
             .join('\n\n');
         appendSection(body, 'Thinking agent transcript', text);
+    }
+    if (Array.isArray(result.notices) && result.notices.length) {
+        appendSection(body, 'Notices', result.notices.join('\n'));
     }
     if (result.injectionText) {
         appendSection(

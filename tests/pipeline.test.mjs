@@ -80,7 +80,7 @@ async function harness(settings = {}, respond = async () => ({ content: 'GENERAT
         `;
         for (const name of ['agent', 'agent-tools', 'rulings', 'ruling-core', 'gm-core']) sources[name] = await readFile(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
     }
-    for (const name of ['pipeline', 'state', 'gen', 'native-core', 'tail', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'agent-core', 'planner', 'planner-core', 'lean-core', 'user-context', 'narration', 'scene-core', 'scene', ...(realStory ? ['story', 'story-core'] : [])]) {
+    for (const name of ['pipeline', 'state', 'gen', 'native-core', 'tail', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'agent-core', 'planner', 'planner-core', 'lean-core', 'brief-core', 'style-core', 'user-context', 'narration', 'scene-core', 'scene', ...(realStory ? ['story', 'story-core'] : [])]) {
         sources[name] = await readFile(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
     }
     for (const [name, source] of Object.entries(sources)) {
@@ -2973,4 +2973,196 @@ test('scene settings: new installs enable the tracker, existing installs get it 
     settings = bad.state.getSettings();
     assert.deepEqual(plain([settings.sceneTrackerEvery, settings.sceneTrackerLookback, settings.sceneTrackerMaxTokens, settings.sceneMaxFacts, settings.sceneInTail, settings.sceneTrackerEnabled, settings.sceneTrackerProfileId]),
         [20, 1, 1024, 10, 'off', true, '']);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Compact brief mode and reply style
+// ---------------------------------------------------------------------------------------------
+
+const BRIEF_REPLY = '<now>Tavern at dusk</now><state>Alice is tired</state><threads>- the missing key</threads><turn>Greet the user</turn>';
+const isDistill = messages => String(messages.at(-1)?.content ?? '').includes('Output the tagged brief now');
+const briefResponder = (distill = async () => ({ content: BRIEF_REPLY })) => async (messages, index) =>
+    isDistill(messages) ? distill(messages, index) : { content: 'GENERATED ASSESSMENT' };
+const briefSettings = (extra = {}) => ({ contextMode: 'brief', contextModeVersion: 1, briefKeepMessages: 3, injectAnchor: 'prompt-end',
+    steps: [step('A', 'PRIVATE TASK')], replaceDescription: false, ...extra });
+const longChat = h => {
+    for (let i = 1; i <= 9; i++) h.savedChat.push(i % 2 ? { name: 'Alice', mes: `alice line ${i}` } : { is_user: true, name: 'User', mes: `user line ${i}` });
+    return h.savedChat;
+};
+
+test('brief mode distills once, trims only the outgoing copy and keeps the profile', async () => {
+    const h = await harness(briefSettings({ fields: [{ name: 'Summary' }] }), briefResponder());
+    h.state.setStoredProfile('alice.png', { fields: { Summary: 'Original profile text' } });
+    longChat(h);
+    const messages = [...h.savedChat];
+    const originals = messages.map(message => ({ ...message }));
+    const core = [...h.savedChat];
+    await h.pipeline.smarttavernInterceptor(core, 10000, () => {}, 'normal');
+    // Last 3 messages + the tail reservation placed before the final one.
+    assert.equal(core.filter(message => !message.smarttavern_ephemeral).length, 3);
+    assert.deepEqual(core.slice(-1)[0], h.savedChat.at(-1));
+    assert.equal(core.at(-2).smarttavern_ephemeral, true);
+    assert.equal(core.length, 4);
+    // The real chat and its message objects are untouched.
+    assert.equal(h.savedChat.length, 10);
+    assert.deepEqual(h.savedChat.map(message => ({ ...message })), originals);
+    // Step call + one distill call; the distill prompt saw the step output and the chat.
+    assert.equal(h.requests.length, 2);
+    const distill = h.requests[1].messages.at(-1).content;
+    assert.match(distill, /GENERATED ASSESSMENT/);
+    assert.match(distill, /alice line 9/);
+    const reserved = core.at(-2).mes;
+    assert.match(reserved, /Now: Tavern at dusk/);
+    assert.match(reserved, /Threads: the missing key/);
+    assert.match(reserved, /This turn: Greet the user/);
+    assert.match(reserved, /Original profile text/);
+    assert.doesNotMatch(reserved, /GENERATED ASSESSMENT/);
+    const run = h.pipeline.getLastRunResults().expansion;
+    assert.match(run.compactBrief, /Now: Tavern at dusk/);
+    assert.equal(run.briefStatus, 'brief');
+    // The profile reaches the final prompt through the tail.
+    const event = { chat: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: reserved }] };
+    h.tail.appendChatTail(event);
+    assert.match(event.chat.at(-1).content, /Original profile text/);
+});
+
+test('brief mode: the profile reaches the distill prompt and stale spotlight history is dropped', async () => {
+    const reply = BRIEF_REPLY + '<keep>- fears fire</keep>';
+    const h = await harness(briefSettings({ fields: [{ name: 'Summary' }] }), briefResponder(async () => ({ content: reply })));
+    h.state.setStoredProfile('alice.png', { fields: { Summary: 'Alice fears fire' } });
+    longChat(h);
+    h.context.chatMetadata.smarttavern.briefSpotlights = [
+        { index: 4, text: 'FRESH spotlight' }, { index: 10, text: 'STALE spotlight' }, { index: 50, text: 'FUTURE spotlight' },
+    ];
+    await h.pipeline.smarttavernInterceptor([...h.savedChat], 10000, () => {}, 'normal');
+    const distill = h.requests.at(-1).messages.at(-1).content;
+    assert.match(distill, /\[Character profile\]\n## Summary\nAlice fears fire/);
+    assert.match(distill, /FRESH spotlight/);
+    assert.doesNotMatch(distill, /STALE spotlight|FUTURE spotlight/);
+    assert.deepEqual([...h.context.chatMetadata.smarttavern.briefSpotlights.map(item => item.text)], ['FRESH spotlight', 'fears fire']);
+    assert.equal(h.context.chatMetadata.smarttavern.briefSpotlights.at(-1).index, 10);
+    assert.match(h.pipeline.getLastRunResults().expansion.compactBrief, /Keep in mind \(.*\): fears fire/);
+});
+
+test('brief mode: spotlight 0 sends no profile to the distill call and does not store history', async () => {
+    const h = await harness(briefSettings({ fields: [{ name: 'Summary' }], briefSpotlightWords: 0 }), briefResponder(async () => ({ content: BRIEF_REPLY + '<keep>- x</keep>' })));
+    h.state.setStoredProfile('alice.png', { fields: { Summary: 'Alice fears fire' } });
+    longChat(h);
+    await h.pipeline.smarttavernInterceptor([...h.savedChat], 10000, () => {}, 'normal');
+    assert.doesNotMatch(h.requests.at(-1).messages.at(-1).content, /Alice fears fire|<keep>/);
+    assert.equal(h.context.chatMetadata.smarttavern?.briefSpotlights, undefined);
+});
+
+test('brief mode falls back to the standard injection when the distill fails or is unparseable', async () => {
+    for (const distill of [async () => ({ content: 'no tags at all' }), async () => { throw new Error('offline'); }, async () => ({ content: '' })]) {
+        const h = await harness(briefSettings({ fallbackToActive: false }), briefResponder(distill));
+        longChat(h);
+        const core = [...h.savedChat];
+        await h.pipeline.smarttavernInterceptor(core, 10000, () => {}, 'normal');
+        assert.equal(core.length, 11, 'no history trimming on fallback');
+        assert.match(core.at(-2).mes, /GENERATED ASSESSMENT/);
+        assert.doesNotMatch(core.at(-2).mes, /Now:/);
+        const run = h.pipeline.getLastRunResults().expansion;
+        assert.equal(run.briefStatus, 'fallback');
+        assert.equal(run.compactBrief, '');
+    }
+});
+
+test('brief mode: dry run shows the brief without trimming; empty inputs honor briefWhenEmpty', async () => {
+    const h = await harness(briefSettings({ steps: [], briefProfileId: 'model' }), briefResponder());
+    longChat(h);
+    const core = [...h.savedChat];
+    const dry = await h.pipeline.runPipeline({ chat: core, inject: false });
+    assert.equal(core.length, 10);
+    assert.match(dry.injectionText, /Now: Tavern at dusk/);
+    assert.equal(h.requests.length, 1, 'brief is distilled from the chat alone');
+    const off = await harness(briefSettings({ steps: [], briefProfileId: 'model', briefWhenEmpty: false }), briefResponder());
+    longChat(off);
+    const offCore = [...off.savedChat];
+    await off.pipeline.smarttavernInterceptor(offCore, 10000, () => {}, 'normal');
+    assert.equal(off.requests.length, 0);
+    assert.equal(offCore.length, 10);
+});
+
+test('brief mode is skipped for quiet and impersonate generations; standard mode is unchanged', async () => {
+    const h = await harness(briefSettings(), briefResponder());
+    longChat(h);
+    for (const type of ['quiet', 'impersonate']) {
+        const core = [...h.savedChat];
+        await h.pipeline.smarttavernInterceptor(core, 10000, () => {}, type);
+        assert.equal(core.length, 10);
+    }
+    assert.equal(h.requests.length, 0);
+    const standard = await harness(briefSettings({ contextMode: 'standard' }), briefResponder());
+    longChat(standard);
+    const core = [...standard.savedChat];
+    await standard.pipeline.smarttavernInterceptor(core, 10000, () => {}, 'normal');
+    assert.equal(standard.requests.length, 1);
+    assert.equal(core.length, 11);
+    assert.match(core.at(-2).mes, /GENERATED ASSESSMENT/);
+});
+
+test('brief settings: new installs default to brief, existing installs to standard, values are clamped', async () => {
+    const fresh = await harness();
+    fresh.context.extensionSettings.smarttavern = {};
+    fresh.state.loadSettings();
+    let settings = fresh.state.getSettings();
+    assert.deepEqual(plain([settings.contextMode, settings.contextModeVersion, settings.briefMaxWords, settings.briefKeepMessages, settings.briefProfileId, settings.briefWhenEmpty, settings.replyPerspective, settings.replyLength, settings.replyLengthWords]),
+        ['brief', 1, 180, 6, '', true, 'off', 'off', 250]);
+    const existing = await harness();
+    existing.context.extensionSettings.smarttavern = { agentEngine: 'legacy', enabled: true };
+    existing.state.loadSettings();
+    assert.equal(existing.state.getSettings().contextMode, 'standard');
+    existing.state.getSettings().contextMode = 'brief';
+    existing.state.loadSettings();
+    assert.equal(existing.state.getSettings().contextMode, 'brief', 'the choice survives later loads');
+    const bad = await harness({ contextModeVersion: 1, contextMode: 'weird', briefMaxWords: 5000, briefKeepMessages: 0, briefProfileId: 3, briefWhenEmpty: 'x', replyPerspective: 'fourth', replyLength: 'huge', replyLengthWords: 1 });
+    settings = bad.state.getSettings();
+    assert.deepEqual(plain([settings.contextMode, settings.briefMaxWords, settings.briefKeepMessages, settings.briefProfileId, settings.briefWhenEmpty, settings.replyPerspective, settings.replyLength, settings.replyLengthWords]),
+        ['standard', 600, 2, '', true, 'off', 'off', 30]);
+});
+
+test('the style directive closes the tail, survives the tail budget and is the {{style}} macro', async () => {
+    const h = await harness({ injectAnchor: 'prompt-end', tailMaxTokens: 1, steps: [step('A', 'TASK')], replyPerspective: 'third', replyLength: 'short' });
+    const core = [...h.savedChat];
+    const result = await h.pipeline.runPipeline({ chat: core });
+    assert.match(result.injectionText, /third person: narrate Alice by name/);
+    assert.match(result.injectionText, /about 80-150 words/);
+    assert.ok(result.injectionText.endsWith('rather than padding.'));
+    assert.doesNotMatch(result.injectionText, /GENERATED ASSESSMENT/, 'the budget still sheds the step block');
+    assert.equal(h.pipeline.makeMacroResolver({ char: h.context.characters[0], profile: null, chat: [], stepOutputs: {}, settings: h.state.getSettings() })('style'), h.context.extensionSettings.smarttavern.replyPerspective === 'third' ? result.injectionText.split('\n\n').at(-1) : null);
+    const off = await harness({ injectAnchor: 'prompt-end', steps: [step('A', 'TASK')] });
+    assert.equal(off.pipeline.makeMacroResolver({ char: off.context.characters[0], profile: null, chat: [], stepOutputs: {}, settings: off.state.getSettings() })('style'), '');
+});
+
+test('style-only generations still get the directive when expansion is off', async () => {
+    const h = await harness({ injectAnchor: 'prompt-end', expansionEnabled: false, replyPerspective: 'first' });
+    const core = [...h.savedChat];
+    await h.pipeline.smarttavernInterceptor(core, 10000, () => {}, 'normal');
+    assert.match(core.at(-2).mes, /first person: Alice narrates as "I"/);
+});
+
+test('refinement passes carry the style note and a pass that inflates the reply is rejected', async () => {
+    const long = Array.from({ length: 300 }, (_, i) => `w${i}`).join(' ');
+    const draft = Array.from({ length: 120 }, (_, i) => `d${i}`).join(' ');
+    const h = await harness({ steps: [], refinementSteps: [step('Edit', '{{draft_plain}}')], replyPerspective: 'second', replyLength: 'short', savePassesAsSwipes: false },
+        async () => ({ content: `<revised_reply>${long}</revised_reply>` }));
+    h.savedChat.push({ name: 'Alice', mes: draft });
+    h.pipeline.markFreshGeneration();
+    await h.pipeline.runRefinementPipeline(1);
+    const prompt = h.requests[0].messages.at(-1).content;
+    assert.match(prompt, /second person: the narration addresses User as "you"/);
+    assert.match(prompt, /Do not lengthen the draft beyond the target length\./);
+    assert.equal(h.savedChat[1].mes, draft, 'the inflated output was rejected');
+    const run = h.pipeline.getLastRunResults().refinement;
+    assert.equal(run.notices.length, 1);
+    assert.match(run.notices[0], /Rejected/);
+    assert.equal(run.stepStats[0].skipped, true);
+    // A modest edit is accepted.
+    const ok = await harness({ steps: [], refinementSteps: [step('Edit', '{{draft_plain}}')], replyLength: 'short', savePassesAsSwipes: false },
+        async () => ({ content: `<revised_reply>${draft} extra</revised_reply>` }));
+    ok.savedChat.push({ name: 'Alice', mes: draft });
+    ok.pipeline.markFreshGeneration();
+    await ok.pipeline.runRefinementPipeline(1);
+    assert.equal(ok.savedChat[1].mes, `${draft} extra`);
 });

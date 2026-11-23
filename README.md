@@ -129,6 +129,8 @@ Full settings live in the floating panel (Settings tab); the **Extensions → Sm
 | Activation scan depth | How many of the latest non-system messages keyword activation and keyword-matched fields scan (default 2, 1–20). |
 | Reuse when unchanged / `{{previous}}` | Expansion steps only; off by default. The model may answer `UNCHANGED` to reuse this step's previous output. See [Lean context](#lean-context). |
 | Block priority | Expansion steps only (default 50, 0–100): which blocks the reply-tail budget drops first. Only used while the budget is on. |
+| Context mode / brief settings | See [Compact brief mode](#compact-brief-mode) |
+| Reply perspective / length | See [Reply style](#reply-style) |
 | Reply-tail token budget | Approximate token cap of the prompt-end reply tail (default 0 = off, 0–32000). |
 | Field inject / keywords | Schema rows: **Always** (default for existing configs), **When relevant** or **Never**, plus optional keywords — what the *reply model* sees of the profile. |
 | Block role | Expansion steps only: role of each generated output when using a history anchor; prompt-end mode uses the global tail role. Refinement passes have no role selector. |
@@ -176,6 +178,7 @@ Each refinement pass streams progress to the activity display and the reply veil
 | `{{draft}}` / `{{original_draft}}` | Refinement passes only: the current working draft / the original reply before any pass touched it. In surgical passes `{{draft}}` renders the numbered paragraphs; `{{draft_plain}}` gives the unnumbered working draft, `{{draft_paragraphs}}` forces the numbered rendering in any pass |
 | `{{scene}}` | The shared scene state as `key: value` lines (`location`, `time`, `weather` first), or `(no scene facts yet)` — see [Scene state](#scene-state) |
 | `{{story}}` | The compiled scene directive text (Story Director; never contains secrets or future chapters) |
+| `{{style}}` | The reply style directive (perspective and length, see [Reply style](#reply-style)), or empty while both are off |
 | `{{must}}` / `{{beat}}` / `{{chapter}}` / `{{ledger}}` | The required event / the current beat text / the current chapter line / the fact ledger |
 
 These macros also work in the reply-tail template. Include `{{steps}}` or selected `{{step:Name}}` references to supply the generated assessments. `{{step:Name}}` and `{{steps}}` resolve against the list of the pipeline the prompt belongs to — a refinement pass never sees expansion outputs, and vice versa. Unknown macros are left intact for SillyTavern's own substitution pass. The Results tab shows the assembled reply context (expansion) and the final refined reply (refinement) so you can inspect exactly what each pipeline produced.
@@ -242,6 +245,34 @@ Four opt-in features that shrink what is sent to the reply model and what the ex
 **Reuse unchanged assessments**. With *Reuse when unchanged* on, `{{previous}}` holds the step's previous output (`(none yet)` otherwise) and a reply of exactly `UNCHANGED` (or `UNCHANGED` followed only by punctuation) makes the step reuse it, logged as "reused (unchanged)". The default Physical / Mental Condition prompts include a *Previous assessment* section and the instruction (saved steps with the exact old default prompt are upgraded once; custom prompts are untouched). Outputs are stored for real generations only, in `chatMetadata.smarttavern.stepMemory`, anchored to the last chat message at that time. A stored output applies only while that message is still in the chat unchanged and the new generation is anchored after it — so it carries over to the next turn but not to a swipe or regenerate of the same reply, an edited message or a rewound chat (those see `(none yet)`, and an `UNCHANGED` answer becomes empty).
 
 **Reply-tail token budget**. With a budget above 0 the prompt-end tail is measured (about 3.5 characters per token) per section: the story directive and required events are never dropped; the Turn Brief has priority 90, saved answers 80, the profile inside the tail 60 and each expansion block its *Priority* (default 50). While over budget, whole sections are dropped lowest priority first (ties: the later one first) by re-expanding the template without them; text is never cut. Results shows the estimated tokens per section and a "Tail budget: dropped X, Y (≈N tokens)" line, also written to the activity log. The budget does not apply to history-anchor injection positions, and the profile is not counted as droppable when the description override already carries it.
+
+## Compact brief mode
+
+Replies and context tend to grow turn over turn, and a model buried in injected expansion output loses the thread. **Context mode** in Settings chooses how the reply model is fed:
+
+- **Standard** injects the expansion blocks, scene list, Story Director directive and GM/agent brief as before and sends the whole chat.
+- **Compact brief** gathers the same inputs, then makes ONE extra distill call that turns them (plus the last 12 chat messages) into a short tagged brief: `Now`, `State`, `Threads` (at most 3), `This turn` (including any Story Director/GM must) and `Avoid`. It is facts only, hard-trimmed to the word cap, and sent in the prompt-tail position. The reply model then receives SillyTavern's normal system prompt, the card or living profile (the description override and its de-duplication are unchanged; with the override off, the profile is placed in the tail so it is always present), the brief, and only the last N chat messages. Older messages are left out of that outgoing prompt only; the real chat is never modified. The separate step blocks, the scene list in the tail and the `{{story}}`/`{{brief}}` tail blocks are not added (their content is in the brief). The reply style directive is still appended.
+
+New installs start in Compact brief; existing installs stay on Standard until you switch.
+
+| Setting | Meaning |
+| --- | --- |
+| Context mode | `Standard` or `Compact brief` |
+| Brief size (words) | Hard word cap of the brief, 60-600 (default 180) |
+| Profile spotlight (words, 0 = off) | Word budget (0-200, default 60) of the optional `Keep in mind` line: the distill call also sees the character profile and picks 1-3 facts that matter for this exact moment (limits, relationships, history, habits, voice quirks); it sits after `State`, is trimmed separately from the brief size, and the last three spotlights are remembered per chat so the same facts are not repeated unless the moment needs them again. 0 removes it. |
+| Messages kept in the prompt | Latest chat messages the reply model still sees, 2-40 (default 6) |
+| Brief connection profile | Connection Manager profile for the distill call; empty uses the connection of the expansion steps |
+| Brief from the chat alone | Distill from the recent chat even when there are no expansion outputs, scene facts, directive or GM brief (default on) |
+
+**Fail-open.** If the distill call fails, times out (90 s), or returns nothing parseable, that turn uses the Standard behaviour (normal injection, full history), a warning is logged and at most one toast per minute is shown. Pressing Stop still cancels. Dry runs and quiet/impersonate/internal generations never trim history. The brief appears in Results (and the expansion dry run shows the brief that would be sent) under *Compact brief*.
+
+## Reply style
+
+Settings, **Reply style**: *Perspective* (Off, First, Second, Third person) and *Reply length* (Off, Short 80-150 words, Medium 150-300, Long 300-600, or Custom with a target of 30-2000 words, accepted range about plus or minus 20%). Both default to Off. The resulting one or two sentences are:
+
+- appended last in the reply tail in both context modes (never shed by the tail token budget) and available as `{{style}}`;
+- appended to every refinement pass prompt, with "Do not lengthen the draft beyond the target length." when a length is set. As a deterministic guard, a pass whose result exceeds 1.5 times the length maximum and is longer than the draft it received is rejected: the previous draft is kept and a notice appears in Results;
+- applied (perspective only) to the *Introduce scene* narrator text.
 
 ## Scene state
 

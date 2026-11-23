@@ -46,6 +46,8 @@ import { prepareGmTurn, gmHasWork } from './gm.js';
 import { askPlannerUser, savedUserAnswers, userAnswersContext } from './user-context.js';
 import { getSceneText, getSceneEntries } from './scene.js';
 import { renderScene } from './scene-core.js';
+import { buildBriefPrompt, formatBriefDetailed, briefHeader, briefWordLimit, briefKeepLimit, briefSpotlightLimit, BRIEF_CHAT_MESSAGES, SPOTLIGHT_HISTORY } from './brief-core.js';
+import { styleDirective, refinementStyleNote, inflatesDraft, lengthRange, wordCount } from './style-core.js';
 
 export const EPHEMERAL_FLAG = 'smarttavern_ephemeral';
 
@@ -215,6 +217,9 @@ function recordLastRun(result, pipeline, source) {
         gm: result.gm ?? null,
         activation: result.activation ?? { skipped: [], inactive: [] },
         tail: result.tail ?? null,
+        compactBrief: result.compactBrief ?? '',
+        briefStatus: result.briefStatus ?? '',
+        notices: result.notices ?? [],
         effectiveSteps: result.effectiveSteps ?? [],
         surfacedRulings: result.surfacedRulings ?? [],
         source,
@@ -387,6 +392,8 @@ export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, 
         // Thinking agent macros: the compiled Turn Brief, the dice line(s) and the
         // established-behavior lines.
         if (m === 'brief') return agent?.brief ?? '';
+        // Reply style directive (perspective + length); '' while both are off.
+        if (m === 'style') return styleDirective(settings, { char: char?.name, user: context.name1 });
         if (m === 'rolls') return agent?.rollsText ?? '';
         if (m === 'rulings') return agent?.rulingsText ?? '';
         // Shared scene state: compact "key: value" lines (see scene.js / scene-core.js).
@@ -485,6 +492,89 @@ export function injectEphemeral(chatArr, text, settings, role = 'assistant', ind
     };
     chatArr.splice(index, 0, message);
     return index;
+}
+
+// --------------------------------------------------------------------------------------------
+// Compact brief mode (see brief-core.js)
+// --------------------------------------------------------------------------------------------
+
+const BRIEF_TIMEOUT_MS = 90 * 1000;
+let lastBriefToast = 0;
+
+/** True when the reply model should receive a distilled brief instead of the separate context blocks. */
+export function briefModeActive(settings = getSettings()) {
+    return settings.contextMode === 'brief';
+}
+
+/** The connection the distill call uses: the pinned profile, else the one the expansion steps use. */
+function briefProfileId(settings) {
+    if (settings.briefProfileId) return settings.briefProfileId;
+    const pinned = (Array.isArray(settings.steps) ? settings.steps : []).find(step => step && step.enabled !== false && step.profileId);
+    return pinned?.profileId ?? '';
+}
+
+function reportBriefFallback(reason) {
+    warn(`compact brief unavailable (${reason}); using the standard context for this turn`);
+    activityEntry({ title: 'Compact brief failed — using the standard context', text: reason, tone: 'error' });
+    const now = Date.now();
+    if (now - lastBriefToast < 60000) return;
+    lastBriefToast = now;
+    toastr.warning(`Compact brief failed (${String(reason).slice(0, 160)}). SmartTavern used the standard context for this turn.`, 'SmartTavern');
+}
+
+/** Spotlight history still valid for this chat: entries from before the current end of the chat, last few only. */
+function validSpotlights(chatLength) {
+    const list = getChatStore().briefSpotlights;
+    return (Array.isArray(list) ? list : [])
+        .filter(item => item && typeof item.text === 'string' && item.text.trim() && Number.isFinite(item.index) && item.index < chatLength)
+        .slice(-SPOTLIGHT_HISTORY);
+}
+
+/** Profile text the distill call sees: the reply-model profile fields, else the card's description. */
+function spotlightProfileText(char, profile, fields) {
+    const living = serializeProfile(profile, fields);
+    if (living) return living;
+    return [char?.description, char?.personality].map(value => String(value ?? '').trim()).filter(Boolean).join('\n\n');
+}
+
+/**
+ * One distill call: step outputs, scene, directive, GM brief and the recent chat in, a
+ * short rendered brief out. Fails open: any failure, timeout or unparseable answer
+ * returns '' (the caller falls back to the standard injection). A user Stop still aborts.
+ */
+async function distillBrief({ char, settings, input, signal, out = {} }) {
+    const limit = briefWordLimit(settings.briefMaxWords);
+    const spotlight = briefSpotlightLimit(settings.briefSpotlightWords);
+    const { system, prompt } = buildBriefPrompt({ char: char.name, user: getContext().name1, maxWords: limit, spotlightWords: spotlight, ...input });
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(new DOMException('The brief took too long', 'TimeoutError')), BRIEF_TIMEOUT_MS);
+    const relay = () => timeout.abort(signal.reason);
+    signal.addEventListener('abort', relay, { once: true });
+    try {
+        activityStatus('Distilling the brief');
+        const result = await withInternalGeneration(() => generateWithRetry({
+            signal: timeout.signal,
+            profileId: briefProfileId(settings),
+            systemPrompt: system,
+            sampling: { temperature: 0.3 },
+            reasoning: null,
+            prompt,
+            maxTokens: Math.max(256, (limit + spotlight) * 3),
+            checkOutput: false,
+        }));
+        throwIfAborted(signal);
+        const { text, keep } = formatBriefDetailed(result?.content, limit, spotlight);
+        if (!text) throw new Error('the model returned no parseable brief');
+        out.keep = keep;
+        return text;
+    } catch (error) {
+        if (signal.aborted) throw error;
+        reportBriefFallback(String(error?.message ?? error));
+        return '';
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', relay);
+    }
 }
 
 // --------------------------------------------------------------------------------------------
@@ -621,7 +711,8 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
     // GM engine: a prepared brief (or a tick still running) is a reason to run even when
     // expansion is off and no story exists — the brief is injected like the legacy agent's.
     const gmEngine = settings.agentEngine === 'gm';
-    if (!settings.expansionEnabled && !directive && !agentWanted && !(gmEngine && gmHasWork())) return null;
+    const briefMode = briefModeActive(settings);
+    if (!settings.expansionEnabled && !directive && !agentWanted && !(gmEngine && gmHasWork()) && !briefMode && !styleDirective(settings)) return null;
 
     if (inject) {
         clearPromptTail();
@@ -638,6 +729,7 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
     const failureKey = bootstrapKey(char);
     const control = createGenerationControl();
     const isDryRun = !inject;
+    const styleText = styleDirective(settings, { char: char.name, user: context.name1 });
     activityStart({ status: `${isDryRun ? 'Dry run' : 'Pipeline'} · ${char.name}` });
     let failed = false;
     let summary = isDryRun ? 'Dry run finished' : 'State block injected';
@@ -764,6 +856,44 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
         // Turn Brief — unless the template places {{scene}} itself. Empty scene = no section.
         const sceneEntries = settings.sceneInTail === 'on' && !/\{\{\s*scene\s*\}\}/i.test(tailTemplate) ? getSceneEntries(arr) : [];
         const sceneSection = sceneEntries.length ? `[Scene state]\n${renderScene(sceneEntries)}` : '';
+        // Compact brief mode: everything gathered above goes into ONE distill call and the
+        // reply model gets the brief instead. '' = off or failed (standard behaviour this turn).
+        let distilled = '';
+        let briefStatus = '';
+        if (briefMode) {
+            const noteSteps = (Array.isArray(settings.steps) ? settings.steps : [])
+                .filter(item => item && item.enabled !== false && String(stepOutputs[item.name] ?? '').trim())
+                .map(item => ({ name: item.name, text: String(stepOutputs[item.name]).trim() }));
+            const sceneNow = getSceneEntries(arr);
+            const mustText = turnMustText(directive?.must ?? null);
+            const input = {
+                steps: noteSteps,
+                scene: sceneNow.length ? renderScene(sceneNow) : '',
+                story: [directive?.text ?? '', mustText ? `REQUIRED EVENTS:\n${mustText}` : ''].filter(Boolean).join('\n\n'),
+                gm: briefText,
+                answers: savedUserContext,
+                chat: chatExcerpt(arr, BRIEF_CHAT_MESSAGES),
+            };
+            const spotlightOn = briefSpotlightLimit(settings.briefSpotlightWords) > 0;
+            const spotlightHistory = spotlightOn ? validSpotlights(arr.length) : [];
+            if (spotlightOn) {
+                input.profile = spotlightProfileText(char, profile, replyFieldList);
+                input.recentSpotlights = spotlightHistory.map(item => item.text);
+            }
+            const distillOut = {};
+            const hasInputs = Boolean(noteSteps.length || input.scene || input.story || input.gm || input.answers);
+            if (hasInputs || settings.briefWhenEmpty !== false) {
+                distilled = await distillBrief({ char, settings, input, signal: control.signal, out: distillOut });
+                if (!isCurrentChat()) return null;
+                if (distilled && distillOut.keep && !isDryRun) {
+                    getChatStore().briefSpotlights = [...spotlightHistory, { index: arr.length, text: distillOut.keep }].slice(-SPOTLIGHT_HISTORY);
+                    saveChatStore();
+                }
+                briefStatus = distilled ? 'brief' : 'fallback';
+            } else briefStatus = 'standard';
+        }
+        const briefActive = Boolean(distilled);
+        const useTail = briefActive || settings.injectAnchor === 'prompt-end';
         // Prompt-end tail. Templates may reference the turn macros anywhere; their complete
         // sections are relocated so the directive is still last and the brief directly
         // precedes it. `drop` (tail budget) removes whole sections by re-expanding the
@@ -783,7 +913,8 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
             }
             if (brief && !text.includes(brief)) text = text ? `${text}\n\n${brief}` : brief;
             if (directive?.text && !text.includes(directive.text)) text = text ? `${text}\n\n${directive.text}` : directive.text;
-            const turn = [answers, scene, brief, directive?.text ?? ''].filter(Boolean);
+            // The style directive is always the last section and is never shed by the tail budget.
+            const turn = [answers, scene, brief, directive?.text ?? '', styleText].filter(Boolean);
             for (const section of turn) text = text.split(section).join('').trim();
             return [text, ...turn].filter(Boolean).join('\n\n');
         };
@@ -811,7 +942,9 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
             const required = [];
             if (directive?.text) required.push({ id: 'directive', label: 'Story directive', tokens: estimateTokens(directive.text), required: true });
             const fixed = Math.max(0, total - sections.concat(required).reduce((sum, item) => sum + item.tokens, 0));
-            required.push({ id: 'template', label: 'Template and fixed text', tokens: fixed, required: true });
+            if (styleText) required.push({ id: 'style', label: 'Reply style', tokens: estimateTokens(styleText), required: true });
+            const fixedTokens = Math.max(0, fixed - (styleText ? estimateTokens(styleText) : 0));
+            required.push({ id: 'template', label: 'Template and fixed text', tokens: fixedTokens, required: true });
             const plan = planTailBudget([...sections, ...required], budget);
             const dropIds = new Set(plan.dropped);
             const label = id => sections.find(item => item.id === id)?.label ?? id;
@@ -824,7 +957,14 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
         };
         let injectionText = '';
         let tail = null;
-        if (settings.injectAnchor === 'prompt-end') {
+        if (briefActive) {
+            // Brief tail: the living profile (only when the description override does not
+            // already carry it), the brief and the style directive. Nothing else is injected.
+            const leanDefinitions = serializeProfile(profile, replyFieldList);
+            const profileInTail = leanDefinitions && !livingProfileTexts().includes(leanDefinitions)
+                ? `Living profile:\n${leanDefinitions}` : '';
+            injectionText = [profileInTail, `${briefHeader(char.name)}\n${distilled}`, styleText].filter(Boolean).join('\n\n');
+        } else if (settings.injectAnchor === 'prompt-end') {
             injectionText = buildTail();
             tail = planTail(clampInt(settings.tailMaxTokens, 0, 32000, 0));
             if (tail.dropped.length) injectionText = buildTail(tail.dropIds);
@@ -839,8 +979,8 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
         } else if (briefText || directive?.text) {
             injectionText = [briefText, directive?.text ?? ''].filter(Boolean).join('\n\n');
         }
-        const turnSections = [savedUserContext, sceneSection, briefText, directive?.text ?? ''].filter(Boolean);
-        if (settings.injectAnchor !== 'prompt-end') {
+        const turnSections = [savedUserContext, sceneSection, briefText, directive?.text ?? '', styleText].filter(Boolean);
+        if (!useTail) {
             for (const section of turnSections) injectionText = injectionText.split(section).join('').trim();
             injectionText = [injectionText, ...turnSections].filter(Boolean).join('\n\n');
         }
@@ -860,12 +1000,23 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
             agentTranscript: agentResult?.transcript ?? null,
             surfacedRulings,
             gm: gmTurn?.record ?? null,
+            compactBrief: distilled,
+            briefStatus,
         };
         if (!inject) return recordLastRun({ char, profile, stepOutputs, stepStats, injectionText, storyDirective: directive?.text ?? '', ...agentRecord }, 'expansion', 'dry run');
 
-        if (settings.injectAnchor === 'prompt-end') {
+        if (useTail) {
             if (injectionText) {
                 const role = STEP_ROLES.includes(settings.tailRole) ? settings.tailRole : 'assistant';
+                if (briefActive && Array.isArray(chat)) {
+                    // ST hands the interceptor a filtered copy of the chat (core chat), so dropping the
+                    // older entries only shortens THIS prompt; the messages themselves and the saved
+                    // chat are untouched. Done before the reservation so its index stays right.
+                    const keep = briefKeepLimit(settings.briefKeepMessages);
+                    const dropped = Math.max(0, arr.length - keep);
+                    if (dropped) arr.splice(0, dropped);
+                    activityEntry({ title: `History trimmed: the reply model sees the last ${arr.length} message(s) (${dropped} older omitted)`, tone: 'info' });
+                }
                 const reservation = stagePromptTail(injectionText, role);
                 // Preserve the actual final history message: continue-generation
                 // processing must not mistake our reservation for its target.
@@ -890,6 +1041,7 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
         if (directive?.text && !blocks.some(block => block.text.includes(directive.text))) {
             blocks.push({ text: directive.text, role: blockRole });
         }
+        if (styleText) blocks.push({ text: styleText, role: blockRole });
         if (!blocks.length) {
             summary = 'Nothing to inject';
             return recordLastRun({ char, profile, stepOutputs, stepStats, injectionText, storyDirective: directive?.text ?? '', ...agentRecord }, 'expansion', 'generation');
@@ -1156,6 +1308,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap }) {
     const stepStats = steps.map(step => ({ name: step.name || 'Unnamed pass', chars: 0, elapsedMs: 0, skipped: true }));
     let workingDraft = originalDraft;
     let changed = 0;
+    const notices = [];
     let refinementSwipeAdded = false;
     const failureKey = bootstrapKey(char);
 
@@ -1228,7 +1381,10 @@ async function runRefinementNow(messageId, { dryRun, bootstrap }) {
                     originalDraft, draftMessageId: messageId, story: storyCtx,
                     agent: { brief: getTurnBrief(), rollsText: rollsMacroText(agentTurnRequirements().rolls) },
                 });
-                const text = substituteParamsSafe(expandMacros(step.prompt, resolve));
+                // Reply style: every pass is told the perspective/length target (unless its prompt
+                // places {{style}} itself) so refinement does not drift or inflate the reply.
+                const styleNote = /\{\{\s*style\s*\}\}/i.test(String(step.prompt)) ? '' : refinementStyleNote(settings, { char: char.name, user: context.name1 });
+                const text = substituteParamsSafe([expandMacros(step.prompt, resolve), styleNote].filter(Boolean).join('\n\n'));
                 let output;
                 let extracted;
                 let attempts = 0;
@@ -1295,6 +1451,18 @@ async function runRefinementNow(messageId, { dryRun, bootstrap }) {
                     activityStepState(index, 'skipped');
                     setVeilStep(messageId, index, 'skipped');
                     activityEntry({ title: `Pass "${label}" skipped · no revised reply returned`, tone: 'info', text: output });
+                    continue;
+                }
+                // Length guard: a pass that inflated the reply far past the target is rejected
+                // outright; the previous draft stands.
+                if (extracted !== currentDraft && inflatesDraft(currentDraft, extracted, settings)) {
+                    const notice = `Rejected: the pass grew the reply to ${wordCount(extracted)} words (target maximum ${lengthRange(settings).max}, from ${wordCount(currentDraft)}). The previous draft was kept.`;
+                    notices.push(`${label}: ${notice}`);
+                    stepOutputs[step.name] = '';
+                    stepStats[index] = { name: label, chars: 0, elapsedMs: Date.now() - startedAt, skipped: true, attempts, issues: [notice] };
+                    activityStepState(index, 'skipped');
+                    setVeilStep(messageId, index, 'skipped');
+                    activityEntry({ title: `Pass "${label}" rejected \u00b7 reply inflated`, tone: 'error', text: notice });
                     continue;
                 }
                 stepOutputs[step.name] = output;
@@ -1394,7 +1562,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap }) {
             activityStepState(index, 'skipped');
             if (veiled && isCurrentChat()) setVeilStep(messageId, index, 'skipped');
         });
-        recordLastRun({ char, profile, stepOutputs, stepStats, injectionText: workingDraft }, 'refinement', dryRun ? 'dry run' : 'refinement');
+        recordLastRun({ char, profile, stepOutputs, stepStats, injectionText: workingDraft, notices }, 'refinement', dryRun ? 'dry run' : 'refinement');
         // Failure reveals instantly; completion animates. message.mes always holds the
         // best draft saved so far, so both paths show real content.
         if (veiled && isCurrentChat()) revealVeil(messageId, { failed });
@@ -1439,7 +1607,7 @@ export async function smarttavernInterceptor(chat, _contextSize, _abort, type) {
         // story or an active agent the pipeline runs (and injects) even when expansion
         // is disabled.
         if (settings.expansionEnabled || (settings.storyEnabled !== false && hasStory()) || agentActiveForTurn(settings)
-            || (settings.agentEngine === 'gm' && gmHasWork())) {
+            || (settings.agentEngine === 'gm' && gmHasWork()) || briefModeActive(settings) || styleDirective(settings)) {
             // The foreground generation is parked on this interceptor while the pipeline
             // runs, so its internal calls are exempt from gen.js's foreground-idle wait.
             await withInterceptorScope(() => runPipeline({ chat, inject: true, type }));

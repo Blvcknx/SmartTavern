@@ -5,6 +5,7 @@ import { createGenerationControl, isAbortError, throwIfAborted } from './gen.js'
 import { generateAgentText, sharedAgentContext } from './planner.js';
 import { disarmPreVeil } from './veil.js';
 import { activityStart, activityEntry, activityEnd } from './progress.js';
+import { styleDirective } from './style-core.js';
 
 const NARRATION_SYSTEM = `Write an immediate playable scene for an interactive-fiction chat following the user's scene request. Output only finished narration, no planning, tags, tools, or commentary. Honor continuity and the established narrative voice. For a time skip, establish when and where the new scene opens. Introduce an actionable situation or conflict when appropriate, leaving room for the player to respond. Never decide the player's actions, dialogue, feelings, or choices. Do not reveal hidden secrets. The current story directive is background context; the user's scene request controls the requested transition.`;
 
@@ -35,7 +36,9 @@ export async function writeQuickNarration(request, { signal } = {}) {
     activityStart({ status: 'Writing scene' });
     try {
         const directive = settings.storyEnabled !== false ? previewStoryDirective() : null;
-        const fixed = `${sharedAgentContext({ char, profile: getStoredProfile(charKey(char)), settings, directive })}\n\n[SCENE REQUEST]\n${String(request).trim()}`;
+        // Narrator prose follows the reply perspective; the reply length target is for replies, not scenes.
+        const style = styleDirective({ ...settings, replyLength: 'off' }, { char: char.name, user: context.name1 });
+        const fixed = `${sharedAgentContext({ char, profile: getStoredProfile(charKey(char)), settings, directive })}\n\n[SCENE REQUEST]\n${String(request).trim()}${style ? `\n\n[STYLE]\n${style}` : ''}`;
         const result = await generateAgentText({ systemPrompt: NARRATION_SYSTEM, fixed,
             chat: context.chat, profileId: settings.agentProfileId || '', maxTokens: settings.agentAuxMaxTokens,
             signal: control.signal, onNotice: text => activityEntry({ title: 'Scene context', text, tone: 'info' }) });

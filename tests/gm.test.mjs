@@ -73,7 +73,7 @@ async function harness(settings = {}, respond = async () => ({ content: '' }), {
         sources.story = 'export const previewStoryDirective = () => null; export const prepareStoryDirective = () => null; export const storyMacroContext = value => value; export const recordedDirective = () => null; export const compileStoryDirective = () => null; export const hasStory = () => false; export const markStoryBeatDelivered = () => false; export const recordDirectiveInjection = () => {}; export const resetStoryGenerationState = () => {};';
     }
     if (ui) sources.panel = 'export const profileOptionsHtml = id => `<option value="${id}"></option>`;';
-    const real = [...(ui ? ['gm-ui'] : []), 'mcp', 'mcp-core', 'pipeline', 'state', 'gen', 'native-core', 'tail', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'agent-core', 'planner', 'planner-core', 'lean-core',
+    const real = [...(ui ? ['gm-ui'] : []), 'mcp', 'mcp-core', 'pipeline', 'state', 'gen', 'native-core', 'tail', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'agent-core', 'planner', 'planner-core', 'lean-core', 'brief-core', 'style-core',
         'user-context', 'narration', 'scene-core', 'scene', 'agent', 'agent-tools', 'rulings', 'ruling-core', 'gm-core', 'gm', ...(realStory ? ['story', 'story-core'] : [])];
     for (const name of real) sources[name] = await readFile(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
     const modules = new Map();

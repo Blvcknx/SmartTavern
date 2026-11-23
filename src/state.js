@@ -1,6 +1,8 @@
 // SmartTavern — settings, per-chat profile store, character resolution and shared helpers.
 import { getContext } from '../../../../extensions.js';
 import { ACTIVATIONS, FIELD_INJECT_MODES, DEFAULT_PRIORITY } from './lean-core.js';
+import { briefWordLimit, briefKeepLimit, briefSpotlightLimit, BRIEF_MODES } from './brief-core.js';
+import { PERSPECTIVES, LENGTHS, CUSTOM_WORDS_MIN, CUSTOM_WORDS_MAX, CUSTOM_WORDS_DEFAULT } from './style-core.js';
 
 export const MODULE_NAME = 'SmartTavern';
 export const LOG_PREFIX = '[SmartTavern]';
@@ -407,6 +409,22 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // sections are dropped first). See lean-core.js.
     activationScanDepth: 2,
     tailMaxTokens: 0,
+    // Compact brief mode: instead of injecting the expansion outputs, scene, directive and
+    // GM brief separately and sending the whole chat, ONE distill call turns them (plus the
+    // recent chat) into a short tagged brief; the reply model gets the profile, the brief
+    // and only the last `briefKeepMessages` messages. New installs start in 'brief';
+    // existing installs keep 'standard' (contextModeVersion migration). See brief-core.js.
+    contextMode: 'brief',                    // 'standard' | 'brief'
+    briefMaxWords: 180,                      // hard word cap of the brief (60..600)
+    briefSpotlightWords: 60,                 // word budget of the "Keep in mind" profile spotlight (0 = off, 0..200)
+    briefKeepMessages: 6,                    // chat messages the reply model still sees (2..40)
+    briefProfileId: '',                      // Connection Manager profile ('' = the expansion steps' connection)
+    briefWhenEmpty: true,                    // distill from the recent chat even with no expansion inputs
+    // Reply style (style-core.js): perspective and size directive for the reply tail, the
+    // {{style}} macro and every refinement pass.
+    replyPerspective: 'off',                 // 'off' | 'first' | 'second' | 'third'
+    replyLength: 'off',                      // 'off' | 'short' | 'medium' | 'long' | 'custom'
+    replyLengthWords: 250,                   // custom target (30..2000); the range is about +-20%
     // Internal LLM calls (pipeline steps, profile bootstrap/update) are retried when
     // they fail, come back empty, or collapse into a repetition loop. `genRetries`
     // counts EXTRA attempts after the first; the delay grows linearly per attempt.
@@ -869,6 +887,45 @@ function normalizeSettings(settings, isNewInstall = false) {
     }
     if (settings.sceneInTail !== 'on' && settings.sceneInTail !== 'off') {
         settings.sceneInTail = 'off';
+        changed = true;
+    }
+    // Compact brief mode is the default for new installs only; configs that existed before it
+    // keep the standard expansion injection until the user opts in.
+    if (settings.contextModeVersion !== 1) {
+        if (!isNewInstall) settings.contextMode = 'standard';
+        settings.contextModeVersion = 1;
+        changed = true;
+    }
+    if (!BRIEF_MODES.includes(settings.contextMode)) {
+        settings.contextMode = 'standard';
+        changed = true;
+    }
+    for (const [key, normalize] of [['briefMaxWords', briefWordLimit], ['briefKeepMessages', briefKeepLimit], ['briefSpotlightWords', briefSpotlightLimit]]) {
+        const value = normalize(settings[key]);
+        if (settings[key] !== value) {
+            settings[key] = value;
+            changed = true;
+        }
+    }
+    if (typeof settings.briefProfileId !== 'string') {
+        settings.briefProfileId = '';
+        changed = true;
+    }
+    if (typeof settings.briefWhenEmpty !== 'boolean') {
+        settings.briefWhenEmpty = true;
+        changed = true;
+    }
+    if (!PERSPECTIVES.includes(settings.replyPerspective)) {
+        settings.replyPerspective = 'off';
+        changed = true;
+    }
+    if (!LENGTHS.includes(settings.replyLength)) {
+        settings.replyLength = 'off';
+        changed = true;
+    }
+    const replyWords = clampInt(settings.replyLengthWords, CUSTOM_WORDS_MIN, CUSTOM_WORDS_MAX, CUSTOM_WORDS_DEFAULT);
+    if (settings.replyLengthWords !== replyWords) {
+        settings.replyLengthWords = replyWords;
         changed = true;
     }
     if (changed) saveSettings();
