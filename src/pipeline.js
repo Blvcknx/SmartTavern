@@ -46,6 +46,7 @@ import { prepareGmTurn, gmHasWork } from './gm.js';
 import { askPlannerUser, savedUserAnswers, userAnswersContext } from './user-context.js';
 import { getSceneText, getSceneEntries } from './scene.js';
 import { renderScene } from './scene-core.js';
+import { getNeedsSection, getNeedsText, getClockText } from './needs.js';
 import { buildExpansionRecord, pickExpansionRecord, attachExpansionRecord, expansionOutput, formatExpansionBlocks, NO_EXPANSIONS, EXPANSION_KEY, buildBriefPrompt, formatBriefDetailed, briefHeader, briefWordLimit, briefKeepLimit, briefSpotlightLimit, BRIEF_CHAT_MESSAGES, SPOTLIGHT_HISTORY } from './brief-core.js';
 import { styleDirective, refinementStyleNote, inflatesDraft, lengthRange, wordCount } from './style-core.js';
 
@@ -429,6 +430,9 @@ export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, 
         if (m === 'rulings') return agent?.rulingsText ?? '';
         // Shared scene state: compact "key: value" lines (see scene.js / scene-core.js).
         if (m === 'scene') return getSceneText(chat ?? undefined);
+        // Life sim: the needs line (level words only, never numbers) and the in-story clock.
+        if (m === 'needs') return getNeedsText(chat ?? undefined);
+        if (m === 'clock') return getClockText(chat ?? undefined);
         return null;
     };
 }
@@ -747,7 +751,9 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
     // expansion is off and no story exists — the brief is injected like the legacy agent's.
     const gmEngine = settings.agentEngine === 'gm';
     const briefMode = briefModeActive(settings);
-    if (!settings.expansionEnabled && !directive && !agentWanted && !(gmEngine && gmHasWork()) && !briefMode && !styleDirective(settings)) return null;
+    // Life sim: the clock line (plus any noticeable needs), rendered by code. '' while the life sim is off.
+    const needsText = getNeedsSection(arr);
+    if (!settings.expansionEnabled && !directive && !agentWanted && !(gmEngine && gmHasWork()) && !briefMode && !styleDirective(settings) && !needsText) return null;
 
     if (inject) {
         pendingExpansion = null;
@@ -887,6 +893,7 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
         const usesStoryMacro = /\{\{\s*story\s*\}\}/i.test(tailTemplate);
         const usesBriefMacro = /\{\{\s*(brief|rolls)\s*\}\}/i.test(tailTemplate);
         const usesSceneMacro = /\{\{\s*scene\s*\}\}/i.test(tailTemplate) && getSceneEntries(arr).length > 0;
+        const usesNeedsMacro = Boolean(needsText) && /\{\{\s*(needs|clock)\s*\}\}/i.test(tailTemplate);
         const savedUserContext = expand && plannerMode ? userAnswersContext(userAnswers) : '';
         // Scene state in the tail (sceneInTail 'on'): its own droppable section before the
         // Turn Brief — unless the template places {{scene}} itself. Empty scene = no section.
@@ -909,6 +916,8 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
                 gm: briefText,
                 answers: savedUserContext,
                 chat: chatExcerpt(arr, BRIEF_CHAT_MESSAGES),
+                // Context only: the distiller may let "This turn" account for it but never restates it.
+                needs: needsText,
             };
             const spotlightOn = briefSpotlightLimit(settings.briefSpotlightWords) > 0;
             const spotlightHistory = spotlightOn ? validSpotlights(arr.length) : [];
@@ -930,6 +939,8 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
         }
         const briefActive = Boolean(distilled);
         const useTail = briefActive || settings.injectAnchor === 'prompt-end';
+        // Code-rendered, never droppable. A tail template that embeds {{needs}} / {{clock}} places it itself.
+        const needsSection = needsText && (briefActive || !(useTail && usesNeedsMacro)) ? needsText : '';
         // Prompt-end tail. Templates may reference the turn macros anywhere; their complete
         // sections are relocated so the directive is still last and the brief directly
         // precedes it. `drop` (tail budget) removes whole sections by re-expanding the
@@ -944,13 +955,13 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
             const resolve = makeMacroResolver({ char, profile, chat: arr, stepOutputs: outputs, settings, stepsList: settings.steps,
                 story: storyContext, agent: agentView, definitionsFields: replyFieldList, definitionsText: drop.has('profile') ? '' : null });
             let text = '';
-            if ((expand && stepBlocks(settings.steps, outputs).length > 0) || (directive && usesStoryMacro) || (brief && usesBriefMacro) || usesSceneMacro) {
+            if ((expand && stepBlocks(settings.steps, outputs).length > 0) || (directive && usesStoryMacro) || (brief && usesBriefMacro) || usesSceneMacro || usesNeedsMacro) {
                 text = substituteParamsSafe(expandMacros(tailTemplate, resolve)).trim();
             }
             if (brief && !text.includes(brief)) text = text ? `${text}\n\n${brief}` : brief;
             if (directive?.text && !text.includes(directive.text)) text = text ? `${text}\n\n${directive.text}` : directive.text;
             // The style directive is always the last section and is never shed by the tail budget.
-            const turn = [answers, scene, brief, directive?.text ?? '', styleText].filter(Boolean);
+            const turn = [answers, scene, needsSection, brief, directive?.text ?? '', styleText].filter(Boolean);
             for (const section of turn) text = text.split(section).join('').trim();
             return [text, ...turn].filter(Boolean).join('\n\n');
         };
@@ -999,7 +1010,7 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
             const leanDefinitions = serializeProfile(profile, replyFieldList);
             const profileInTail = leanDefinitions && !livingProfileTexts().includes(leanDefinitions)
                 ? `Living profile:\n${leanDefinitions}` : '';
-            injectionText = [profileInTail, `${briefHeader(char.name)}\n${distilled}`, styleText].filter(Boolean).join('\n\n');
+            injectionText = [profileInTail, `${briefHeader(char.name)}\n${distilled}`, needsSection, styleText].filter(Boolean).join('\n\n');
         } else if (settings.injectAnchor === 'prompt-end') {
             injectionText = buildTail();
             tail = planTail(clampInt(settings.tailMaxTokens, 0, 32000, 0));
@@ -1015,7 +1026,7 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
         } else if (briefText || directive?.text) {
             injectionText = [briefText, directive?.text ?? ''].filter(Boolean).join('\n\n');
         }
-        const turnSections = [savedUserContext, sceneSection, briefText, directive?.text ?? '', styleText].filter(Boolean);
+        const turnSections = [savedUserContext, sceneSection, needsSection, briefText, directive?.text ?? '', styleText].filter(Boolean);
         if (!useTail) {
             for (const section of turnSections) injectionText = injectionText.split(section).join('').trim();
             injectionText = [injectionText, ...turnSections].filter(Boolean).join('\n\n');
@@ -1072,6 +1083,7 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
         const blockRole = STEP_ROLES.includes(settings.tailRole) ? settings.tailRole : 'assistant';
         if (savedUserContext) blocks.push({ text: savedUserContext, role: blockRole });
         if (sceneSection) blocks.push({ text: sceneSection, role: blockRole });
+        if (needsSection) blocks.push({ text: needsSection, role: blockRole });
         // Turn Brief first, then the directive — history anchors keep the same relative
         // order as the prompt-end tail (expansion outputs → brief → directive last).
         if (briefText && !blocks.some(block => block.text.includes(briefText))) {

@@ -38,7 +38,7 @@ async function harness(settings = {}, respond = async () => ({ content: 'GENERAT
     };
     const sandbox = createContext({ context, AbortController, DOMException, setTimeout, clearTimeout, structuredClone, crypto: globalThis.crypto, console: { log() {}, warn() {} }, toastr: { warning() {}, info() {}, success() {} },
         ...(clock ? { Date: class extends Date { static now() { return clock.now; } } } : {}),
-        document: { dispatchEvent() {}, createElement(tagName) { return {
+        document: { dispatchEvent(event) { (context.dispatched ??= []).push(event); }, createElement(tagName) { return {
             tagName, children: [], handlers: {}, attributes: {},
             append(...children) { this.children.push(...children); },
             setAttribute(name, value) { this.attributes[name] = value; },
@@ -80,7 +80,7 @@ async function harness(settings = {}, respond = async () => ({ content: 'GENERAT
         `;
         for (const name of ['agent', 'agent-tools', 'rulings', 'ruling-core', 'gm-core']) sources[name] = await readFile(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
     }
-    for (const name of ['pipeline', 'state', 'gen', 'native-core', 'tail', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'agent-core', 'planner', 'planner-core', 'lean-core', 'brief-core', 'style-core', 'user-context', 'narration', 'scene-core', 'scene', ...(realStory ? ['story', 'story-core'] : [])]) {
+    for (const name of ['pipeline', 'state', 'gen', 'native-core', 'tail', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'agent-core', 'planner', 'planner-core', 'lean-core', 'brief-core', 'style-core', 'user-context', 'narration', 'scene-core', 'scene', 'needs-core', 'needs', ...(realStory ? ['story', 'story-core'] : [])]) {
         sources[name] = await readFile(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
     }
     for (const [name, source] of Object.entries(sources)) {
@@ -94,7 +94,7 @@ async function harness(settings = {}, respond = async () => ({ content: 'GENERAT
     await narration.evaluate();
     const state = modules.get('state').namespace;
     state.loadSettings();
-    return { description: modules.get('description').namespace, narration: narration.namespace, planner: modules.get('planner').namespace, story: modules.get('story').namespace, pipeline: pipeline.namespace, agent: modules.get('agent').namespace, tools: modules.get('agent-tools')?.namespace, world: modules.get('world-info')?.namespace, rulings: modules.get('rulings')?.namespace, checks: modules.get('refinement-checks').namespace, edits: modules.get('refinement-edits').namespace, profiles: modules.get('profiles').namespace, tail: modules.get('tail').namespace, scene: modules.get('scene').namespace, sceneCore: modules.get('scene-core').namespace, gen: modules.get('gen').namespace, state, context, requests, savedChat };
+    return { description: modules.get('description').namespace, narration: narration.namespace, planner: modules.get('planner').namespace, story: modules.get('story').namespace, pipeline: pipeline.namespace, agent: modules.get('agent').namespace, tools: modules.get('agent-tools')?.namespace, world: modules.get('world-info')?.namespace, rulings: modules.get('rulings')?.namespace, checks: modules.get('refinement-checks').namespace, edits: modules.get('refinement-edits').namespace, profiles: modules.get('profiles').namespace, tail: modules.get('tail').namespace, scene: modules.get('scene').namespace, needs: modules.get('needs').namespace, needsCore: modules.get('needs-core').namespace, sceneCore: modules.get('scene-core').namespace, gen: modules.get('gen').namespace, state, context, requests, savedChat };
 }
 
 const step = (name, prompt, role = 'assistant') => ({ name, prompt, role, profileId: 'model', enabled: true });
@@ -3253,4 +3253,217 @@ test('without auto passes nothing is veiled, armed or consumed by the intercepto
     assert.equal(h.requests.length, 0);
     assert.equal(h.context.veilApplied ?? 0, 0);
     assert.deepEqual(h.pipeline.manualRefinementPassNames(h.state.getSettings()), ['Hand']);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Life sim (needs)
+// ---------------------------------------------------------------------------------------------
+
+const hungrySnapshot = (h, patch = { hunger: 10 }) => {
+    const snapshot = h.needsCore.initialState({ actors: ['User', 'Alice'] });
+    Object.assign(snapshot.actors.Alice, patch);
+    snapshot.clock = 1440 + 23 * 60 + 40;
+    return snapshot;
+};
+const styleOf = h => h.pipeline.makeMacroResolver({ char: h.context.characters[0], profile: null, chat: [], stepOutputs: {}, settings: h.state.getSettings() })('style');
+
+test('life sim: compact brief tail gets the clock and needs after the brief and before the style directive', async () => {
+    const h = await harness(briefSettings({ needsEnabled: true, replyPerspective: 'third' }), briefResponder());
+    longChat(h);
+    h.needsCore.attachNeedsSnapshot(h.savedChat[5], hungrySnapshot(h));
+    await h.pipeline.smarttavernInterceptor([...h.savedChat], 10000, () => {}, 'normal');
+    const text = h.pipeline.getLastRunResults().expansion.injectionText;
+    const style = styleOf(h);
+    assert.ok(style);
+    const order = ['Now: Tavern at dusk', 'Time: Day 2, 23:40 (night)', 'Needs \u2014 Alice: Alice is starving', style].map(part => text.indexOf(part));
+    assert.ok(order.every(index => index >= 0), text);
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+    assert.doesNotMatch(text.split('Time:')[1], /\d{2,}%|\b10\b/);
+    const distill = h.requests.map(r => r.messages?.at(-1)?.content ?? '').find(content => content.includes('Output the tagged brief now'));
+    assert.match(distill, /Time and needs \(context only/);
+    assert.match(distill, /Alice is starving/);
+});
+
+test('life sim: only the time line when no need is at the threshold', async () => {
+    const h = await harness(briefSettings({ needsEnabled: true }), briefResponder());
+    longChat(h);
+    await h.pipeline.smarttavernInterceptor([...h.savedChat], 10000, () => {}, 'normal');
+    const text = h.pipeline.getLastRunResults().expansion.injectionText;
+    assert.match(text, /Time: Day 1, 08:00 \(morning\)/);
+    assert.doesNotMatch(text, /Needs/);
+});
+
+test('life sim: absent when disabled (brief and standard modes)', async () => {
+    for (const settings of [briefSettings(), { injectAnchor: 'prompt-end', steps: [step('A', 'TASK')] }]) {
+        const h = await harness(settings, briefResponder());
+        longChat(h);
+        h.needsCore.attachNeedsSnapshot(h.savedChat[5], hungrySnapshot(h));
+        await h.pipeline.smarttavernInterceptor([...h.savedChat], 10000, () => {}, 'normal');
+        const text = h.pipeline.getLastRunResults().expansion.injectionText;
+        assert.doesNotMatch(text, /Time:|Needs|starving/);
+        assert.ok(!h.requests.some(r => String(r.messages?.at(-1)?.content ?? '').includes('Time and needs')));
+    }
+});
+
+test('life sim: standard mode adds the section to the prompt-end tail and to history injection', async () => {
+    for (const injectAnchor of ['prompt-end', 'before-last-user']) {
+        const h = await harness({ needsEnabled: true, injectAnchor, steps: [step('A', 'TASK')], replyPerspective: 'third' }, briefResponder());
+        longChat(h);
+        h.needsCore.attachNeedsSnapshot(h.savedChat[5], hungrySnapshot(h));
+        const core = [...h.savedChat];
+        await h.pipeline.smarttavernInterceptor(core, 10000, () => {}, 'normal');
+        const injected = core.filter(message => message.smarttavern_ephemeral).map(message => message.mes).join('\n');
+        assert.match(injected, /Time: Day 2, 23:40 \(night\)\nNeeds \u2014 Alice: Alice is starving/, injectAnchor);
+        assert.ok(injected.indexOf('Needs') < injected.lastIndexOf(styleOf(h)), 'the style directive stays last');
+    }
+});
+
+test('life sim: a tail template that embeds {{needs}} places the line itself, once', async () => {
+    const h = await harness({ needsEnabled: true, injectAnchor: 'prompt-end', steps: [step('A', 'TASK')], tailPrompt: 'CLOCK={{clock}}\nNEEDS={{needs}}\n{{steps}}' }, briefResponder());
+    longChat(h);
+    h.needsCore.attachNeedsSnapshot(h.savedChat[5], hungrySnapshot(h));
+    await h.pipeline.smarttavernInterceptor([...h.savedChat], 10000, () => {}, 'normal');
+    const text = h.pipeline.getLastRunResults().expansion.injectionText;
+    assert.match(text, /CLOCK=Day 2, 23:40 \(night\)/);
+    assert.equal(text.split('Alice is starving').length - 1, 1);
+});
+
+test('life sim: {{needs}} and {{clock}} macros read the chat snapshot and are empty when off', async () => {
+    const on = await harness({ needsEnabled: true });
+    on.needsCore.attachNeedsSnapshot(on.savedChat[0], hungrySnapshot(on));
+    const resolve = h => h.pipeline.makeMacroResolver({ char: h.context.characters[0], profile: null, chat: h.savedChat, stepOutputs: {}, settings: h.state.getSettings() });
+    assert.equal(resolve(on)('clock'), 'Day 2, 23:40 (night)');
+    assert.match(resolve(on)('needs'), /^Needs \u2014 Alice: Alice is starving/);
+    const off = await harness({});
+    off.needsCore.attachNeedsSnapshot(off.savedChat[0], hungrySnapshot(off));
+    assert.equal(resolve(off)('clock'), '');
+    assert.equal(resolve(off)('needs'), '');
+});
+
+test('life sim: settings defaults and clamps', async () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    const fresh = await harness({});
+    const s = fresh.state.getSettings();
+    assert.deepEqual(plain([s.needsEnabled, s.needsProfileId, s.needsTemperature, s.needsMaxTurnMinutes, s.needsThreshold, s.needsStartTime, s.needsActors, s.needsDefinitions]),
+        [false, '', 0.1, 120, 2, '08:00', 'both', []]);
+    const bad = await harness({ needsEnabled: 'yes', needsTemperature: 9, needsMaxTurnMinutes: 1, needsThreshold: 9, needsStartTime: '99:99', needsActors: 'all', needsDefinitions: 'x' });
+    const b = bad.state.getSettings();
+    assert.deepEqual(plain([b.needsEnabled, b.needsTemperature, b.needsMaxTurnMinutes, b.needsThreshold, b.needsStartTime, b.needsActors, b.needsDefinitions]), [false, 1, 5, 4, '08:00', 'both', []]);
+});
+
+const classifierReply = text => async messages => String(messages.at(-1)?.content ?? '').includes('Output the tags now') ? { content: text } : { content: 'OTHER' };
+const alicePost = (h, extra = {}) => {
+    const reply = { name: 'Alice', mes: 'Alice stirs the stew.', swipe_id: 0, swipe_info: [{ extra: {} }], swipes: ['Alice stirs the stew.'], ...extra };
+    h.savedChat.push(reply);
+    return reply;
+};
+
+test('life sim: the classifier stores a snapshot on the reply and its swipe; a new swipe recomputes from the previous snapshot', async () => {
+    let answer = '<act who="Alice" do="eat" size="meal"/><elapsed minutes="120"/>';
+    const h = await harness({ needsEnabled: true, needsProfileId: 'model', needsTemperature: 0.25 }, async (messages, index) => ({ content: answer }));
+    const reply = alicePost(h);
+    await h.needs.maybeTrackNeeds(reply);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].overrides.temperature, 0.25);
+    assert.equal(h.requests[0].custom.includePreset, false, 'the connection preset is not sent');
+    const first = reply.extra.smarttavern_needs;
+    assert.equal(first.clock, 480 + 120);
+    assert.equal(first.actors.Alice.hunger, 100);
+    assert.ok(Math.abs(first.actors.User.hunger - (85 - 9)) < 1e-9);
+    assert.deepEqual(reply.swipe_info[0].extra.smarttavern_needs, first);
+    const events = h.context.dispatched.filter(e => e.type === 'smarttavern:needlevel').map(e => e.detail);
+    assert.ok(events.some(d => d.actor === 'User' && d.need === 'hunger' && d.from === 0 && d.to === 1), JSON.stringify(events));
+    // swipe: a new swipe of the same message starts again from the state BEFORE it
+    answer = '<elapsed minutes="10"/>';
+    reply.swipe_id = 1; reply.swipe_info.push({ extra: {} }); reply.mes = 'Alice hums quietly.'; delete reply.extra.smarttavern_needs;
+    await h.needs.maybeTrackNeeds(reply);
+    assert.equal(reply.swipe_info[1].extra.smarttavern_needs.clock, 490);
+    assert.equal(reply.swipe_info[0].extra.smarttavern_needs.clock, 600, 'the older swipe keeps its own result');
+    assert.equal(h.needs.getNeedsState(h.savedChat).clock, 490);
+    reply.swipe_id = 0;
+    assert.equal(h.needs.getNeedsState(h.savedChat).clock, 600);
+});
+
+test('life sim: a failed classifier applies only 5 minutes and logs to the activity log', async () => {
+    const h = await harness({ needsEnabled: true, needsProfileId: 'model' }, async () => { throw new Error('boom'); });
+    const reply = alicePost(h);
+    await h.needs.maybeTrackNeeds(reply);
+    assert.equal(reply.extra.smarttavern_needs.clock, 485);
+    assert.ok(h.context.activityEntries.some(entry => /classifier failed/i.test(entry.title)));
+    const second = alicePost(h, { mes: 'Another.', swipes: ['Another.'] });
+    await h.needs.maybeTrackNeeds(second);
+    assert.equal(second.extra.smarttavern_needs.clock, 490, 'stacks on the previous reply');
+});
+
+test('life sim: nothing runs when disabled, for user messages or for empty replies', async () => {
+    const off = await harness({ needsProfileId: 'model' }, classifierReply('<elapsed minutes="5"/>'));
+    const reply = alicePost(off);
+    await off.needs.maybeTrackNeeds(reply);
+    assert.equal(off.requests.length, 0);
+    assert.equal(reply.extra, undefined);
+    const on = await harness({ needsEnabled: true, needsProfileId: 'model' }, classifierReply('<elapsed minutes="5"/>'));
+    await on.needs.maybeTrackNeeds(on.savedChat[0]);
+    await on.needs.maybeTrackNeeds(alicePost(on, { mes: '  ' }));
+    assert.equal(on.requests.length, 0);
+});
+
+test('life sim: manual actions are kept apart from the classifier snapshot and stack on the current state', async () => {
+    const h = await harness({ needsEnabled: true });
+    const reply = alicePost(h);
+    const result = await h.needs.applyManualNeeds({ actions: [{ who: 'User', do: 'sleep', hours: 8 }], minutes: 480 });
+    assert.equal(result.ok, true);
+    assert.equal(reply.extra.smarttavern_needs, undefined, 'no classifier snapshot is faked');
+    assert.equal(reply.extra.smarttavern_needs_manual.length, 1);
+    assert.equal(reply.swipe_info[0].extra.smarttavern_needs_manual.length, 1);
+    const state = h.needs.getNeedsState(h.savedChat);
+    assert.equal(state.clock, 960);
+    assert.equal(state.actors.User.energy, 100);
+    const next = await h.needs.applyManualNeeds({ actions: [{ who: 'User', do: 'wait' }], minutes: 60 });
+    assert.equal(next.state.clock, 1020);
+    const disabled = await harness({});
+    assert.equal((await disabled.needs.applyManualNeeds({ minutes: 5 })).ok, false);
+});
+
+test('life sim: a manual action survives a classifier run that lands afterwards; a new swipe drops it', async () => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const h = await harness({ needsEnabled: true, needsProfileId: 'model' }, async () => { await gate; return { content: '<elapsed minutes="30"/>' }; });
+    const reply = alicePost(h);
+    const tracking = h.needs.maybeTrackNeeds(reply);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await h.needs.applyManualNeeds({ actions: [{ who: 'User', do: 'sleep', hours: 8 }], minutes: 480 });
+    assert.equal(h.needs.getNeedsState(h.savedChat).clock, 960, 'visible at once, before the classifier answers');
+    release();
+    await tracking;
+    assert.equal(reply.extra.smarttavern_needs.clock, 510, 'the classifier result is the plain one');
+    const effective = h.needs.getNeedsState(h.savedChat);
+    assert.equal(effective.clock, 990);
+    assert.equal(effective.actors.User.energy, 100);
+    // swipe: the new swipe starts without the manual adjustment
+    reply.swipe_id = 1; reply.swipe_info.push({ extra: {} }); reply.extra = {};
+    assert.equal(h.needs.getNeedsState(h.savedChat).clock, 480);
+});
+
+test('life sim: a saved cast drives the tracked actors, the classifier prompt and the tail', async () => {
+    const h = await harness({ needsEnabled: true, needsProfileId: 'model', injectAnchor: 'prompt-end', steps: [step('A', 'TASK')],
+        needsCast: { 'alice.png': { actors: [{ name: 'User', isUser: true }, { name: 'Alice', needs: { hunger: { label: 'Blood', levels: ['f', 'g', 'h', '{name} craves blood.', '{name} is ravenous.'] }, energy: { enabled: false } } }, { name: 'Moth' }],
+            shared: [{ needId: 'livelihood', actors: ['User', 'Alice'] }], start: { clock: '19:30', values: { Alice: { hunger: 30 } } } } } },
+    async messages => ({ content: String(messages.at(-1)?.content ?? '').includes('Output the tags now') ? '<act who="Moth" do="eat"/><elapsed minutes="10"/>' : 'X' }));
+    const names = h.needs.needsActorNames().names;
+    assert.deepEqual([...names], ['User', 'Alice', 'Moth']);
+    const reply = alicePost(h);
+    await h.needs.maybeTrackNeeds(reply);
+    assert.match(h.requests[0].messages.at(-1).content, /Characters: User, Alice, Moth/);
+    const snapshot = reply.extra.smarttavern_needs;
+    assert.equal(snapshot.clock, 20 * 60, 'the 30-minute meal outlasts the stated 10 minutes');
+    assert.ok(snapshot.actors.Alice.hunger < 30);
+    assert.equal(snapshot.actors.Alice.livelihood, snapshot.actors.User.livelihood);
+    longChat(h);
+    await h.pipeline.smarttavernInterceptor([...h.savedChat], 10000, () => {}, 'normal');
+    const text = h.pipeline.getLastRunResults().expansion.injectionText;
+    assert.match(text, /Time: Day 1, 20:00/);
+    assert.match(text, /Alice craves blood/);
+    // chat override wins over the card's cast
+    h.state.getChatStore().needsCast = { actors: [{ name: 'User', isUser: true }] };
+    assert.deepEqual([...h.needs.needsActorNames().names], ['User']);
 });

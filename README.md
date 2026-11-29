@@ -310,6 +310,80 @@ One **shared scene store** per chat holds the established, observable facts of t
 
 Existing `agentScene` facts of a chat move into the shared store (as agent facts) the first time the chat's scene is read, and the old array is removed.
 
+## Life sim (needs)
+
+An optional layer that makes characters (and you) hungry, tired, dirty and short of money as in-story time passes. Off by default; turn it on under Settings → Life sim.
+
+**Principles**
+
+- **In-story time is the currency.** Needs change per in-game hour, never per message. A long conversation over a minute of story time barely moves anything; a night's sleep moves a lot.
+- **Code owns the numbers.** After each character reply one small background call (the classifier) only reports what happened and how long it took. Fixed rules apply the effects.
+- **The reply model never sees numbers.** Each need has five levels with one plain sentence each. Only needs at the threshold level (default: noticeable) or worse reach the prompt, worst first, at most two per person. The line is rendered by code, not by the brief distiller, so it cannot be dropped or invented.
+- **Rewind-safe.** The state is stored with the message (and the swipe) that produced it.
+
+**Needs** (value 0-100, 100 = fully satisfied; levels: 80+ satisfied, 60-80 mild, 40-60 noticeable, 20-40 strong, below 20 critical)
+
+| Need | Kind | Rate per in-story hour | Notes |
+| --- | --- | --- | --- |
+| Hunger | drains | 4.5 | about a day from full to critical |
+| Energy | drains | 5 | does not drain while asleep |
+| Hygiene | drains | 2 | |
+| Arousal | builds | 2.5 | the urge rises; stored as satisfaction so the same levels apply |
+| Thirst | drains | 9 | disabled by default |
+| Livelihood | drains | 0.7 | about 5 days to critical; restored only by working (or a windfall) |
+
+While asleep, hunger, thirst, hygiene and arousal change at half rate. Rates, enabled state and all five level texts are editable in Settings → Life sim (stored as overrides, so defaults can still evolve). Level texts may use `{name}`; with the second-person reply style the user's lines are rewritten around "you".
+
+**Actions** (the classifier reports them; the effects are fixed)
+
+| Action | Effect | Time |
+| --- | --- | --- |
+| eat snack / meal / feast | hunger +15 / +45 / +75 | 10 / 30 / 60 min |
+| drink | thirst +50 | 5 min |
+| sleep (hours) | energy +12.5 per hour | the hours |
+| rest (minutes) | energy +4 per hour | the minutes |
+| wash | hygiene +60 | 20 min |
+| bathe | hygiene to 100 | 45 min |
+| work (hours) | livelihood +4 per hour, extra energy -2 per hour | the hours |
+| intimacy | arousal satisfied (95), energy -10, hygiene -15 | 30 min |
+| exert light / hard | energy -8 / -20, hygiene -8 / -20, hunger -5 / -10 | passes separately |
+| gift (windfall) | livelihood +10, at most +15 per in-story day | none |
+| wait, travel | time only | |
+
+**Time sanity.** One exchange is clamped to "Max minutes per turn" (default 120) unless the text explicitly jumps ahead (up to 24 h) or a sleep / work action is itself longer. Unknown names, unknown actions and bad numbers are ignored. If the classifier call fails, only 5 minutes are applied, the failure goes to the activity log, and at most one toast per minute is shown.
+
+**What the reply model gets.** In compact brief mode a `Time: Day 2, 23:40 (night)` line plus a `Needs — You: ... | Name: ...` line (only when something is at the threshold) follow the brief and precede the style directive. In standard mode the same text is a tail / injection section next to the scene state. The macros `{{needs}}` (the needs line) and `{{clock}}` (`Day 2, 23:40 (night)`) are available in prompts; a tail template that contains one of them places the section itself. The brief distiller also receives the text as context only (so "This turn" can account for it) and is told not to restate it.
+
+**Per-card cast setup.** Who has which needs is decided per character card, not globally. The cast is stored in the extension settings keyed by the card's avatar file name (`needsCast[avatar]`, never in the card file); a chat can override it (`chatMetadata.smarttavern.needsCast`, the dialog's "this chat only" box). The first time the life sim is on and an active card has no saved cast, one analysis call (the classifier's connection, preset-free, same temperature) reads the card's description, personality, scenario and first message plus your persona and proposes:
+
+- one actor per character the card contains (a card holding several characters gets several actors; you are always present with the default needs);
+- which needs apply to whom, relabelled where it fits (a vampire's hunger as "Blood" with its own five level texts; a spirit, construct or undead gets hunger, thirst or energy switched off);
+- shared needs: one pool drawn by all listed people (a household Livelihood). Effects from any of them apply to the shared value and it drains once, not once per person;
+- the starting time of day and starting levels from the opening scene;
+- flags for anything the analysis was unsure about, highlighted in the dialog.
+
+The dialog (Save / Re-analyze / Cancel; "Not now" on the automatic first run, remembered for the session) shows each actor with per-need checkboxes, a label field and a collapsed level-text editor, a "shared" row per need, the start time and the flags. Open it again from Settings → Life sim → "Set up cast for this card" or `/st-needs-setup`. Disabled needs never drain or show; labels and level texts per actor override the defaults. The classifier is told the cast's names as the actors. Group chats without a chat-level cast keep the old behaviour (you and every member, default needs).
+
+**Needs strip (HUD).** Under your latest message a slim strip shows the clock ("Day 2 · 23:40 night") and one compact bar per enabled need of your own actor, shared needs included (`▰▰▰▱▱`, five segments, one fewer per level, coloured by level via the CSS variables `--smarttavern-need-0` to `--smarttavern-need-4`; each carries the level sentence as `title` and `aria-label`). Character needs never appear. Tap or click it for quick actions: Wait 1h, Eat meal, Sleep 8h, Work 8h, Wash (the same manual-action path as the slash commands). It re-renders on chat, message, swipe, delete and edit events and after every snapshot change, and is safe against ST or theme re-renders. Switch it off with "Show the needs strip" (`needsHud`).
+
+**Scene tab peek.** The Scene tab has a collapsed, read-only "Needs" block with the clock and every tracked actor's needs as level words and values.
+
+**Settings** (Settings → Life sim): enable switch; classifier connection profile (empty = the scene tracker's; only its routing is used, never its preset; sampling is `needsTemperature`, default 0.1, reasoning off where the model allows it); max minutes per turn (5-720); threshold level (1-4); start time of Day 1; tracked actors (you and the character / you only / character only; group chats track every member); per-need editor.
+
+**Commands** (all act on your actor; start the argument with `char` or a tracked name to act for someone else)
+
+- `/st-wait 2h` (also `30m`, `1h30m`; a bare number is minutes)
+- `/st-sleep [hours=8]`, `/st-work [hours=8]`
+- `/st-eat [snack|meal|feast]`, `/st-wash`
+- `/st-needs-setup`: analyse the active card and open the cast setup (see below)
+- `/st-needs`: popup with the clock and every actor's needs as level words and bars (numbers are shown only here, in the player's own view)
+
+Manual actions are stored as a separate list on the latest chat message and its active swipe (`extra.smarttavern_needs_manual = [{ actions, minutes, at }]`), never inside the classifier's snapshot. The effective state is the classifier result (or, while it has not answered yet, the state before the message) with the manual adjustments re-applied in order, so an in-flight or later classifier run cannot erase them. They belong to that swipe: deleting the message drops them, and swiping or regenerating it recomputes from the state before the message without them.
+
+**Rewind behaviour.** The classifier's snapshot `{ version, clock, actors: { name: { need: value } } }` lives in `message.extra.smarttavern_needs` and in the active swipe's `swipe_info[n].extra`. The current state is the snapshot on the latest message that has one (else everybody at 85 at the start time). Manual adjustments of that message are applied over it. A swipe or regeneration is always computed from the snapshot before that message, never stacked on the old swipe; an older swipe keeps its own result. Edits and deletions simply fall back to the previous snapshot.
+
+**Event for sound hooks.** Whenever a need changes level, `document` receives `smarttavern:needlevel` with `detail: { actor, need, from, to }` (levels 0-4). Example: `document.addEventListener('smarttavern:needlevel', e => { if (e.detail.to === 4) playSound('stomach'); })`.
+
 ## Expansion planner and quick narration
 
 The **Agent** tab defaults to **Planner** for new and upgraded installations. It makes one planning call before expansion, reading your existing block names/prompts, the character card and living profile, the current compiled story directive, and up to **24 recent visible messages**. Oldest messages are removed when the input exceeds the connection's context budget. Context-limit errors can trigger up to three shorter-history retries.

@@ -16,6 +16,9 @@ import { showContentPopup, appendSection } from './panel.js';
 import { initProgress } from './progress.js';
 import { showSceneState, runTrackCommand } from './scene-ui.js';
 import { initRefineButton, runRefineCommand } from './refine-ui.js';
+import { runNeedsCommand, showNeedsState } from './needs-ui.js';
+import { initNeedsHud } from './needs-hud.js';
+import { openNeedsSetup, initNeedsSetupTriggers } from './needs-setup.js';
 
 export function initUI() {
     $('#extensions_settings2').append(buildDrawerHtml());
@@ -25,6 +28,8 @@ export function initUI() {
     initRefineButton();
     registerSlashCommands();
     registerDebugDump();
+    initNeedsHud();
+    initNeedsSetupTriggers();
     refreshStatus();
     applyDrawerFloatingVisibility();
 
@@ -180,6 +185,13 @@ function registerSlashCommands() {
         { name: 'smarttavern-scene', help: 'Show the resolved scene state (established facts) of this chat', run: (_arg) => showSceneState() },
         { name: 'smarttavern-track', help: 'Run the scene tracker on the latest character reply now', run: (_arg) => runTrackCommand() },
         { name: 'smarttavern-refine', help: 'Run refinement passes on the last character message now (optional pass name; default all enabled passes)', run: (arg) => runRefineCommand(arg) },
+        { name: 'smarttavern-wait', help: 'Life sim: let in-story time pass (<2h | 30m | 1h30m>); optional first word "char" or a name picks the actor', run: (arg) => runNeedsCommand('wait', arg) },
+        { name: 'smarttavern-sleep', help: 'Life sim: sleep for [hours=8]; optional first word "char" or a name picks the actor', run: (arg) => runNeedsCommand('sleep', arg) },
+        { name: 'smarttavern-work', help: 'Life sim: work for [hours=8]; optional first word "char" or a name picks the actor', run: (arg) => runNeedsCommand('work', arg) },
+        { name: 'smarttavern-eat', help: 'Life sim: eat [snack|meal|feast]; optional first word "char" or a name picks the actor', run: (arg) => runNeedsCommand('eat', arg) },
+        { name: 'smarttavern-wash', help: 'Life sim: wash up; optional "char" or a name picks the actor', run: (arg) => runNeedsCommand('wash', arg) },
+        { name: 'smarttavern-needs', help: 'Life sim: show the in-story clock and everyone\'s needs', run: (_arg) => showNeedsState() },
+        { name: 'smarttavern-needs-setup', help: 'Life sim: analyse the current character card and set up who has which needs (per-card cast)', run: (_arg) => openNeedsSetup() },
         { name: 'smarttavern-hud', help: 'Toggle the SmartTavern floating panel', run: (_arg) => togglePanel() },
     ];
 

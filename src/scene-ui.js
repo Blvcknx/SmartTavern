@@ -6,6 +6,8 @@
 // last chat message, so it is rewind-safe like tracker and agent facts).
 import { getContext } from '../../../../extensions.js';
 import { getSettings } from './state.js';
+import { needsActive, getNeedsState, needsActorNames, getCast } from './needs.js';
+import { needsOverview, clockText } from './needs-core.js';
 import { isKeyInList, sortSceneEntries, renderScene } from './scene-core.js';
 import {
     getSceneStore, getSceneEntries, sceneLog, userSetFacts, userRemoveFact, clearScene,
@@ -53,6 +55,22 @@ function rowHtml(entry, store) {
     </div>`;
 }
 
+/** Read-only peek at the life sim: the clock and every tracked actor's needs (level word and value). */
+function needsPeekHtml(open) {
+    const settings = getSettings();
+    let body;
+    if (!needsActive(settings)) {
+        body = '<div class="smarttavern_hint">The life sim is off (Settings → Life sim).</div>';
+    } else {
+        const state = getNeedsState();
+        const rows = needsOverview(state, { definitions: settings.needsDefinitions, cast: getCast(), actors: needsActorNames(settings).names });
+        body = `<div class="smarttavern_hint">${escapeHtml(clockText(state.clock))}</div>${rows.map(row => `
+            <div><b>${escapeHtml(row.actor)}</b></div>
+            ${row.needs.map(need => `<div class="smarttavern_scene_need_row">${escapeHtml(need.label)}${need.shared ? ' (shared)' : ''}: ${escapeHtml(need.levelWord)} (${need.value})</div>`).join('')}`).join('')}`;
+    }
+    return `<details class="smarttavern_scene_needs"${open ? ' open' : ''}><summary>Needs</summary>${body}</details>`;
+}
+
 export function renderSceneTab() {
     const $root = $sceneRoot();
     if (!$root.length) return;
@@ -62,6 +80,7 @@ export function renderSceneTab() {
         ? entries.map(entry => rowHtml(entry, store)).join('')
         : '<div class="smarttavern_hint">No scene facts yet. The tracker fills this in after each character reply, the legacy agent can add facts, and you can add your own below.</div>';
     const log = sceneLog();
+    const needsOpen = $root.find('.smarttavern_scene_needs').prop('open') === true;
     const logRows = log.length
         ? log.map((record, index) => `
             <div class="smarttavern_agent_memory_row">
@@ -83,6 +102,7 @@ export function renderSceneTab() {
             <a id="smarttavern_scene_track" class="menu_button smarttavern_busy_guard" title="Run the scene tracker on the latest character reply now"><i class="fa-solid fa-crosshairs"></i><span>${isSceneBusy() ? 'Tracking…' : 'Track now'}</span></a>
             <a id="smarttavern_scene_clear" class="menu_button smarttavern_busy_guard" title="Remove every unpinned fact (one undoable step; rewinding restores earlier scenes)"><i class="fa-solid fa-broom"></i><span>Clear scene</span></a>
         </div>
+        ${needsPeekHtml(needsOpen)}
         <div id="smarttavern_scene_list">${rows}</div>
         <div class="smarttavern_steps_section_title"><i class="fa-solid fa-plus"></i><span>Add fact</span></div>
         <div class="smarttavern_row_actions">
@@ -202,6 +222,12 @@ export function wireSceneTab($root) {
     });
 
     // Tracker / agent writes land while the tab is open: refresh unless the user is typing.
+    document.addEventListener('smarttavern:needs-updated', () => {
+        const root = $sceneRoot().get(0);
+        if (!root || !$(root).closest('.smarttavern_tab_panel').hasClass('active')) return;
+        if (root.contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) return;
+        renderSceneTabSafe();
+    });
     document.addEventListener('smarttavern:scene-updated', () => {
         const root = $sceneRoot().get(0);
         if (!root || !$(root).closest('.smarttavern_tab_panel').hasClass('active')) return;

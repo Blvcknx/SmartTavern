@@ -74,7 +74,7 @@ async function harness(settings = {}, respond = async () => ({ content: '' }), {
     }
     if (ui) sources.panel = 'export const profileOptionsHtml = id => `<option value="${id}"></option>`;';
     const real = [...(ui ? ['gm-ui'] : []), 'mcp', 'mcp-core', 'pipeline', 'state', 'gen', 'native-core', 'tail', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'agent-core', 'planner', 'planner-core', 'lean-core', 'brief-core', 'style-core',
-        'user-context', 'narration', 'scene-core', 'scene', 'agent', 'agent-tools', 'rulings', 'ruling-core', 'gm-core', 'gm', ...(realStory ? ['story', 'story-core'] : [])];
+        'user-context', 'narration', 'scene-core', 'scene', 'needs-core', 'needs', 'agent', 'agent-tools', 'rulings', 'ruling-core', 'gm-core', 'gm', ...(realStory ? ['story', 'story-core'] : [])];
     for (const name of real) sources[name] = await readFile(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
     const modules = new Map();
     for (const [name, source] of Object.entries(sources)) modules.set(name, new SourceTextModule(source, { context: sandbox }));

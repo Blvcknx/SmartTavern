@@ -46,6 +46,7 @@ test('render listeners release ST to end generation before active refinement, th
         mcp: 'export const initMcp = () => {};',
         gm: 'export const maybeRunGmTick = () => {}; export const clearGmSession = () => {};',
         scene: 'export const maybeTrackScene = () => {};',
+        needs: 'export const maybeTrackNeeds = () => {};',
         ui: 'export const initUI = () => {};',
         hud: 'export const initHud = () => {};',
         tail: 'export const initPromptTail = () => {};',
@@ -104,6 +105,7 @@ async function bootIndex(settings, { hasAuto }) {
         mcp: 'export const initMcp = () => {};',
         gm: 'export const maybeRunGmTick = () => { calls.push("gm"); }; export const clearGmSession = () => {};',
         scene: 'export const maybeTrackScene = () => { calls.push("scene"); };',
+        needs: 'export const maybeTrackNeeds = () => { calls.push("needs"); };',
         ui: 'export const initUI = () => {};', hud: 'export const initHud = () => {};',
         tail: 'export const initPromptTail = () => {};', description: 'export const initDescriptionOverride = () => {};',
         veil: 'export const dismissAllVeils = () => {}; export const dismissVeil = id => { calls.push("dismiss:" + id); }; export const disarmPreVeil = () => {};',
@@ -119,7 +121,7 @@ test('with no automatic pass, post-reply hooks run at once and no veil or refine
     const { context, calls } = await bootIndex({ enabled: true, refinementEnabled: true }, { hasAuto: false });
     await context.eventSource.emit('received', 0);
     await context.eventSource.emit('render', 0, 'normal');
-    assert.deepEqual(calls.filter(c => c !== 'gm' && c !== 'scene'), ['updated', 'attach:0', 'cancelFresh', 'dismiss:0']);
+    assert.deepEqual(calls.filter(c => c !== 'gm' && c !== 'scene' && c !== 'needs'), ['updated', 'attach:0', 'cancelFresh', 'dismiss:0']);
     assert.ok(calls.includes('gm'));
     assert.equal(calls.includes('refine'), false);
 });
@@ -129,7 +131,7 @@ test('with automatic passes the post-reply hooks wait for refinement', async () 
     await context.eventSource.emit('received', 0);
     assert.deepEqual(calls, []);
     await context.eventSource.emit('render', 0, 'normal');
-    assert.deepEqual(calls.filter(c => c !== 'gm' && c !== 'scene'), ['attach:0', 'refine', 'updated']);
+    assert.deepEqual(calls.filter(c => c !== 'gm' && c !== 'scene' && c !== 'needs'), ['attach:0', 'refine', 'updated']);
 });
 
 test('the expansion record attaches to the reply even with refinement disabled', async () => {

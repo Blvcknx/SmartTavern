@@ -10,6 +10,7 @@ import {
 import { isInternalGeneration } from './src/gen.js';
 import { maybeAutoUpdate } from './src/profiles.js';
 import { maybeTrackScene } from './src/scene.js';
+import { maybeTrackNeeds } from './src/needs.js';
 import { onStoryCharacterReply, resetStoryGenerationState } from './src/story.js';
 import { clearAgentSession } from './src/agent.js';
 import { maybeRunGmTick, clearGmSession } from './src/gm.js';
@@ -117,6 +118,8 @@ function onMessageReceived(messageId) {
         // fire-and-forget background calls; neither waits for the other. The GM tick
         // (opt-in engine) starts after the tracker so it reads the updated scene.
         void maybeRunGmTick(message, { after: maybeTrackScene(message) });
+        // Life sim: the needs classifier runs at the same moment (fire-and-forget, never blocks the chat).
+        void maybeTrackNeeds(message);
     } catch (error) {
         warn('MESSAGE_RECEIVED handler failed', error);
     }
@@ -154,6 +157,7 @@ async function onCharacterMessageRendered(messageId, type) {
         maybeAutoUpdate(context.chat?.[messageId]);
         const reply = context.chat?.[messageId];
         void maybeRunGmTick(reply, { after: maybeTrackScene(reply) });
+        void maybeTrackNeeds(reply);
     } catch (error) {
         warn('refinement hook failed', error);
     }

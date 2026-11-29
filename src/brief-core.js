@@ -78,7 +78,7 @@ const section = (title, body) => {
  * @param {number} [input.spotlightWords] budget of the <keep> section; 0 removes it from the prompt
  * @returns {{ system: string, prompt: string }}
  */
-export function buildBriefPrompt({ char = '', user = '', steps = [], scene = '', story = '', gm = '', answers = '', chat = '', profile = '', recentSpotlights = [], maxWords = BRIEF_DEFAULT_WORDS, spotlightWords = SPOTLIGHT_DEFAULT_WORDS } = {}) {
+export function buildBriefPrompt({ char = '', user = '', steps = [], scene = '', story = '', gm = '', answers = '', needs = '', chat = '', profile = '', recentSpotlights = [], maxWords = BRIEF_DEFAULT_WORDS, spotlightWords = SPOTLIGHT_DEFAULT_WORDS } = {}) {
     const limit = briefWordLimit(maxWords);
     const spotlight = briefSpotlightLimit(spotlightWords);
     const charName = String(char ?? '').trim() || 'the character';
@@ -115,6 +115,7 @@ export function buildBriefPrompt({ char = '', user = '', steps = [], scene = '',
         section('Story Director directive', story),
         section('GM / agent brief', gm),
         section('Saved answers', answers),
+        section('Time and needs (context only; never restate or list these lines in the brief)', needs),
         section('Recent chat', chat),
     ].filter(Boolean);
     return { system: BRIEF_SYSTEM, prompt: [headText, ...material, 'Output the tagged brief now.'].join('\n\n') };

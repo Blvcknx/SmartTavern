@@ -402,6 +402,18 @@ export const DEFAULT_SETTINGS = Object.freeze({
     sceneTrackerMaxTokens: 1024,
     sceneMaxFacts: 40,                       // cap on the RESOLVED scene (least recently set unpinned keys evicted)
     sceneInTail: 'off',                      // 'off' | 'on': add a [Scene state] section to the reply tail
+    // Life sim (needs): needs drain with IN-STORY time; a small classifier call after each reply
+    // reports what happened and for how long, fixed rules apply the numbers (needs-core.js).
+    needsEnabled: false,
+    needsProfileId: '',                      // Connection Manager profile ('' = the scene tracker's connection)
+    needsTemperature: 0.1,                   // classifier sampling temperature (0..1)
+    needsMaxTurnMinutes: 120,                // cap on in-story minutes one exchange may cover (5..720)
+    needsThreshold: 2,                       // lowest level (1..4) that reaches the reply model
+    needsStartTime: '08:00',                 // in-story time of day at "Day 1"
+    needsActors: 'both',                     // 'both' | 'user' | 'char'
+    needsDefinitions: [],                    // per-need overrides by id ({ id, enabled, ratePerHour, levels }); [] = defaults
+    needsCast: {},                           // per-card cast setup keyed by avatar file name (see needs-core.js resolveCast)
+    needsHud: true,                          // slim needs strip under the user's latest message
     stepExecution: 'dependencies',
     // Lean context. Expansion steps may be gated (`activation`: always | keywords |
     // planner) by keywords found in the last `activationScanDepth` non-system messages;
@@ -895,6 +907,50 @@ function normalizeSettings(settings, isNewInstall = false) {
     }
     if (settings.sceneInTail !== 'on' && settings.sceneInTail !== 'off') {
         settings.sceneInTail = 'off';
+        changed = true;
+    }
+    // Life sim settings.
+    if (typeof settings.needsEnabled !== 'boolean') {
+        settings.needsEnabled = false;
+        changed = true;
+    }
+    if (typeof settings.needsProfileId !== 'string') {
+        settings.needsProfileId = '';
+        changed = true;
+    }
+    {
+        const temperature = Number(settings.needsTemperature);
+        const value = Number.isFinite(temperature) ? Math.min(1, Math.max(0, temperature)) : DEFAULT_SETTINGS.needsTemperature;
+        if (settings.needsTemperature !== value) {
+            settings.needsTemperature = value;
+            changed = true;
+        }
+    }
+    for (const [key, min, max] of [['needsMaxTurnMinutes', 5, 720], ['needsThreshold', 1, 4]]) {
+        const value = clampInt(settings[key], min, max, DEFAULT_SETTINGS[key]);
+        if (settings[key] !== value) {
+            settings[key] = value;
+            changed = true;
+        }
+    }
+    if (typeof settings.needsStartTime !== 'string' || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(settings.needsStartTime.trim())) {
+        settings.needsStartTime = DEFAULT_SETTINGS.needsStartTime;
+        changed = true;
+    }
+    if (!['both', 'user', 'char'].includes(settings.needsActors)) {
+        settings.needsActors = 'both';
+        changed = true;
+    }
+    if (!Array.isArray(settings.needsDefinitions)) {
+        settings.needsDefinitions = [];
+        changed = true;
+    }
+    if (!isPlainObject(settings.needsCast)) {
+        settings.needsCast = {};
+        changed = true;
+    }
+    if (typeof settings.needsHud !== 'boolean') {
+        settings.needsHud = true;
         changed = true;
     }
     // Compact brief mode is the default for new installs only; configs that existed before it

@@ -1363,3 +1363,82 @@ dialog.smarttavern_user_popup {
 .mes[is_system="true"] .smarttavern_refine_btn {
     display: none;
 }
+
+/* Life sim: the needs strip under the user's latest message */
+.smarttavern_needs_hud {
+    margin: 4px 0 2px;
+    font-family: var(--monoFontFamily, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 0.78em;
+    line-height: 1.5;
+    color: var(--SmartThemeBodyColor, inherit);
+}
+.smarttavern_hud_toggle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    width: 100%;
+    padding: 3px 8px;
+    margin: 0;
+    font: inherit;
+    text-align: left;
+    color: inherit;
+    cursor: pointer;
+    background: var(--black30a, rgba(0, 0, 0, 0.25));
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.35));
+    border-radius: 6px;
+}
+.smarttavern_hud_toggle:focus-visible,
+.smarttavern_hud_action:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor, currentColor);
+    outline-offset: 1px;
+}
+.smarttavern_hud_clock { opacity: 0.75; white-space: nowrap; }
+.smarttavern_hud_need { white-space: nowrap; }
+.smarttavern_hud_label { opacity: 0.85; }
+.smarttavern_hud_bar { letter-spacing: 1px; }
+.smarttavern_hud_level_0 .smarttavern_hud_bar { color: var(--smarttavern-need-0, #4caf50); }
+.smarttavern_hud_level_1 .smarttavern_hud_bar { color: var(--smarttavern-need-1, #8bc34a); }
+.smarttavern_hud_level_2 .smarttavern_hud_bar { color: var(--smarttavern-need-2, #ffc107); }
+.smarttavern_hud_level_3 .smarttavern_hud_bar { color: var(--smarttavern-need-3, #ff9800); }
+.smarttavern_hud_level_4 .smarttavern_hud_bar { color: var(--smarttavern-need-4, #f44336); }
+.smarttavern_hud_actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.smarttavern_hud_actions[hidden] { display: none; }
+.smarttavern_hud_action {
+    min-height: 32px;
+    padding: 2px 10px;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.5));
+    border-radius: 6px;
+}
+.smarttavern_hud_action:hover { background: var(--white30a, rgba(255, 255, 255, 0.12)); }
+@media (max-width: 600px) {
+    .smarttavern_needs_hud { font-size: 0.72em; }
+    .smarttavern_hud_toggle { gap: 2px 8px; }
+}
+
+/* Life sim: per-card cast setup dialog and the Scene tab peek */
+.smarttavern_cast_form { text-align: left; }
+.smarttavern_cast_flags {
+    margin: 6px 0;
+    padding: 6px 10px;
+    border-left: 3px solid var(--smarttavern-need-3, #ff9800);
+    background: rgba(255, 152, 0, 0.12);
+}
+.smarttavern_cast_actor, .smarttavern_cast_shared {
+    margin: 8px 0;
+    padding: 6px 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.35));
+    border-radius: 6px;
+}
+.smarttavern_cast_need { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 4px 0; }
+.smarttavern_cast_need .smarttavern_cast_label { flex: 1 1 8em; min-width: 0; }
+.smarttavern_cast_need details { flex: 1 1 100%; }
+.smarttavern_cast_need textarea { width: 100%; box-sizing: border-box; }
+.smarttavern_cast_share { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin: 2px 0; }
+.smarttavern_cast_share > span { min-width: 6em; font-weight: bold; }
+.smarttavern_scene_needs { margin: 6px 0; }
+.smarttavern_scene_need_row { padding-left: 1em; }

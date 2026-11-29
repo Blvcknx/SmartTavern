@@ -23,6 +23,8 @@ import { renderAgentTab, wireAgentTab } from './agent-ui.js';
 import { renderSceneTab, wireSceneTab } from './scene-ui.js';
 import { cancelGmTick } from './gm.js';
 import { formatClock } from './gm-core.js';
+import { resolveDefinitions, LEVEL_NAMES } from './needs-core.js';
+import { openNeedsSetup } from './needs-setup.js';
 
 const TABS = ['profile', 'story', 'scene', 'agent', 'steps', 'schema', 'results', 'settings'];
 
@@ -651,6 +653,55 @@ function buildPanelHtml() {
                     </select>
                 </label>
 
+                <div class="smarttavern_steps_section_title"><i class="fa-solid fa-hourglass-half"></i><span>Life sim</span></div>
+                <div class="smarttavern_hint">Needs (hunger, energy, hygiene, arousal, livelihood, optional thirst) drain with in-story time. After each character reply one small background call reports what happened and how long it took; fixed rules apply the numbers. The reply model only ever reads plain sentences for needs at a noticeable level or worse.</div>
+                <label class="checkbox" title="One extra small background call after every character reply. Off by default.">
+                    <input id="smarttavern_needsEnabled" type="checkbox" ${settings.needsEnabled ? 'checked' : ''}>
+                    <span>Life sim (one extra background call per reply)</span>
+                </label>
+                <label title="Connection Manager profile used for the needs classifier (its routing only, never its preset); empty uses the scene tracker's connection">Needs classifier connection profile
+                    <select id="smarttavern_needsProfileId" class="smarttavern_profile_select"></select>
+                    <span class="smarttavern_missing_profile" id="smarttavern_needs_missing_profile" title="The pinned connection profile no longer exists — requests fall back to the active connection"><i class="fa-solid fa-triangle-exclamation"></i><span>missing</span></span>
+                </label>
+                <label class="checkbox" title="Shows the clock and your own needs as a slim strip under your latest message; tap it for quick actions">
+                    <input id="smarttavern_needsHud" type="checkbox" ${settings.needsHud !== false ? 'checked' : ''}>
+                    <span>Show the needs strip under my latest message</span>
+                </label>
+                <div class="smarttavern_row_actions">
+                    <a id="smarttavern_needs_setup" class="menu_button" title="Analyse this character card and choose who has which needs"><i class="fa-solid fa-users-gear"></i><span>Set up cast for this card</span></a>
+                </div>
+                <div class="smarttavern_grid">
+                    <label title="Sampling temperature of the classifier call (0 to 1)">Classifier temperature
+                        <input id="smarttavern_needsTemperature" class="text_margin_input" type="number" min="0" max="1" step="0.05" value="${settings.needsTemperature}">
+                    </label>
+                    <label title="Most in-story minutes one exchange may cover, unless the text jumps ahead or a sleep / work act is longer">Max minutes per turn
+                        <input id="smarttavern_needsMaxTurnMinutes" class="text_margin_input" type="number" min="5" max="720" step="5" value="${settings.needsMaxTurnMinutes}">
+                    </label>
+                    <label title="Lowest need level the reply model is told about: 1 mild, 2 noticeable, 3 strong, 4 critical">Tell the reply model from level
+                        <input id="smarttavern_needsThreshold" class="text_margin_input" type="number" min="1" max="4" step="1" value="${settings.needsThreshold}">
+                    </label>
+                    <label title="In-story time of day at the start of Day 1 (HH:MM). Applies to chats that have no stored time yet.">Start time
+                        <input id="smarttavern_needsStartTime" class="text_margin_input" type="text" placeholder="08:00" value="${escapeHtml(settings.needsStartTime)}">
+                    </label>
+                </div>
+                <label title="Whose needs are tracked. Group chats track every member.">Tracked actors
+                    <select id="smarttavern_needsActors">
+                        <option value="both"${settings.needsActors === 'both' ? ' selected' : ''}>You and the character</option>
+                        <option value="user"${settings.needsActors === 'user' ? ' selected' : ''}>You only</option>
+                        <option value="char"${settings.needsActors === 'char' ? ' selected' : ''}>Character only</option>
+                    </select>
+                </label>
+                <details class="smarttavern_needs_defs">
+                    <summary>Needs: rates and level texts</summary>
+                    <div class="smarttavern_hint">Rate = points lost per in-story hour (100 = fully satisfied; for arousal, the urge rises at that rate). Level texts run best to worst; use {name} for the actor. Levels at or above the threshold above reach the reply model.</div>
+                    ${resolveDefinitions(settings.needsDefinitions).map(def => `
+                    <div class="smarttavern_need_def" data-need="${escapeHtml(def.id)}">
+                        <label class="checkbox"><input class="smarttavern_need_enabled" type="checkbox" ${def.enabled ? 'checked' : ''}><span><b>${escapeHtml(def.label)}</b> (${def.kind === 'build' ? 'builds over time' : 'drains over time'})</span></label>
+                        <label>Rate per in-story hour <input class="smarttavern_need_rate text_margin_input" type="number" min="0" max="100" step="0.1" value="${def.ratePerHour}"></label>
+                        ${def.levels.map((text, level) => `<label>${escapeHtml(LEVEL_NAMES[level])}<textarea class="smarttavern_need_level smarttavern_textarea" rows="2" data-level="${level}">${escapeHtml(text)}</textarea></label>`).join('')}
+                    </div>`).join('')}
+                </details>
+
                 <hr>
 
                 <div class="smarttavern_row_actions">
@@ -722,6 +773,11 @@ const PANEL_CONTROLS = [
     ['smarttavern_sceneTrackerLookback', 'sceneTrackerLookback', 'number'],
     ['smarttavern_sceneTrackerMaxTokens', 'sceneTrackerMaxTokens', 'number'],
     ['smarttavern_sceneMaxFacts', 'sceneMaxFacts', 'number'],
+    ['smarttavern_needsEnabled', 'needsEnabled', 'checkbox'],
+    ['smarttavern_needsHud', 'needsHud', 'checkbox'],
+    ['smarttavern_needsMaxTurnMinutes', 'needsMaxTurnMinutes', 'number'],
+    ['smarttavern_needsThreshold', 'needsThreshold', 'number'],
+    ['smarttavern_needsStartTime', 'needsStartTime', 'text'],
     ['smarttavern_updateInterval', 'updateInterval', 'number'],
     ['smarttavern_chatLookback', 'chatLookback', 'number'],
     ['smarttavern_profileUpdateLookback', 'profileUpdateLookback', 'number'],
@@ -751,6 +807,10 @@ function wireGeneralControls() {
             // Pipeline toggles re-scope the visible settings; the enable toggle exists in
             // both the drawer and this panel — keep them in sync.
             if (id === 'smarttavern_refinementEnabled' || id === 'smarttavern_expansionEnabled') applyModeVisibility();
+            if (id.startsWith('smarttavern_needs')) {
+                document.dispatchEvent(new CustomEvent('smarttavern:needs-updated'));
+                if (id === 'smarttavern_needsEnabled' && el.checked) document.dispatchEvent(new CustomEvent('smarttavern:needs-toggled'));
+            }
             if (id === 'smarttavern_enabled') {
                 $('#smarttavern_drawer_enabled').prop('checked', el.checked);
                 if (!el.checked) cancelGmTick();
@@ -781,6 +841,44 @@ function wireGeneralControls() {
     sceneSelect?.addEventListener('change', () => {
         getSettings().sceneTrackerProfileId = String(sceneSelect.value ?? '');
         saveSettings();
+    });
+    const needsSelect = $panel().find('#smarttavern_needsProfileId').get(0);
+    needsSelect?.addEventListener('change', () => {
+        getSettings().needsProfileId = String(needsSelect.value ?? '');
+        saveSettings();
+    });
+    $panel().find('#smarttavern_needs_setup').get(0)?.addEventListener('click', () => openNeedsSetup());
+    const needsActorsEl = $panel().find('#smarttavern_needsActors').get(0);
+    needsActorsEl?.addEventListener('change', () => {
+        getSettings().needsActors = ['both', 'user', 'char'].includes(needsActorsEl.value) ? needsActorsEl.value : 'both';
+        saveSettings();
+        document.dispatchEvent(new CustomEvent('smarttavern:needs-updated'));
+    });
+    // The temperature is a fraction: coerceNumber rounds to integers, so it is read directly.
+    const needsTempEl = $panel().find('#smarttavern_needsTemperature').get(0);
+    needsTempEl?.addEventListener('input', () => {
+        const value = Number(needsTempEl.value);
+        if (!Number.isFinite(value)) return;
+        getSettings().needsTemperature = Math.min(1, Math.max(0, value));
+        saveSettings();
+    });
+    // Need definitions: each row stores a full override ({id, enabled, ratePerHour, levels}).
+    $panel().find('.smarttavern_need_def').each((_index, row) => {
+        const $row = $(row);
+        $row.find('input, textarea').on('change', () => {
+            const id = String($row.attr('data-need'));
+            const rate = Number($row.find('.smarttavern_need_rate').val());
+            const entry = {
+                id,
+                enabled: $row.find('.smarttavern_need_enabled').prop('checked') === true,
+                ratePerHour: Number.isFinite(rate) ? Math.min(100, Math.max(0, rate)) : 0,
+                levels: $row.find('.smarttavern_need_level').map((_i, el) => String($(el).val() ?? '').trim()).get(),
+            };
+            const settings = getSettings();
+            const others = (Array.isArray(settings.needsDefinitions) ? settings.needsDefinitions : []).filter(item => item?.id !== id);
+            settings.needsDefinitions = [...others, entry];
+            saveSettings();
+        });
     });
     const briefSelect = $panel().find('#smarttavern_briefProfileId').get(0);
     briefSelect?.addEventListener('change', () => {
@@ -1390,6 +1488,9 @@ export function refreshProfileSelects() {
     const sceneSelect = $panel().find('#smarttavern_sceneTrackerProfileId').get(0);
     if (sceneSelect) refresh(sceneSelect, settings.sceneTrackerProfileId ?? '');
     updateBadge($panel().find('#smarttavern_scene_missing_profile'), settings.sceneTrackerProfileId ?? '');
+    const needsSelect = $panel().find('#smarttavern_needsProfileId').get(0);
+    if (needsSelect) refresh(needsSelect, settings.needsProfileId ?? '');
+    updateBadge($panel().find('#smarttavern_needs_missing_profile'), settings.needsProfileId ?? '');
     const agentSelect = $panel().find('#smarttavern_agentProfileId').get(0);
     if (agentSelect) refresh(agentSelect, settings.agentProfileId ?? '');
     updateBadge($panel().find('#smarttavern_agent_missing_profile'), settings.agentProfileId ?? '');
