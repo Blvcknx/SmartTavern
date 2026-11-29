@@ -46,7 +46,7 @@ import { prepareGmTurn, gmHasWork } from './gm.js';
 import { askPlannerUser, savedUserAnswers, userAnswersContext } from './user-context.js';
 import { getSceneText, getSceneEntries } from './scene.js';
 import { renderScene } from './scene-core.js';
-import { buildBriefPrompt, formatBriefDetailed, briefHeader, briefWordLimit, briefKeepLimit, briefSpotlightLimit, BRIEF_CHAT_MESSAGES, SPOTLIGHT_HISTORY } from './brief-core.js';
+import { buildExpansionRecord, pickExpansionRecord, attachExpansionRecord, expansionOutput, formatExpansionBlocks, NO_EXPANSIONS, EXPANSION_KEY, buildBriefPrompt, formatBriefDetailed, briefHeader, briefWordLimit, briefKeepLimit, briefSpotlightLimit, BRIEF_CHAT_MESSAGES, SPOTLIGHT_HISTORY } from './brief-core.js';
 import { styleDirective, refinementStyleNote, inflatesDraft, lengthRange, wordCount } from './style-core.js';
 
 export const EPHEMERAL_FLAG = 'smarttavern_ephemeral';
@@ -168,6 +168,29 @@ async function reviewRefinementPass(label, reasons, output, signal, reviewing = 
 // of a brand-new chat must never be refined or veiled.
 let generationEpoch = 0;
 let refinedEpoch = 0;
+
+// Expansion record of the generation in flight; attached to the reply message when it lands.
+let pendingExpansion = null;
+
+export function discardPendingExpansion() {
+    pendingExpansion = null;
+}
+
+/** Attaches (and clears) the pending record to the freshly landed reply; saves the chat. */
+export async function attachPendingExpansion(messageId) {
+    const record = pendingExpansion;
+    if (!record) return false;
+    pendingExpansion = null;
+    const context = getContext();
+    if ((record.chatId ?? null) !== (context.chatId ?? null)) return false;
+    // A record left over from a generation that never rendered must not land on an unrelated later message.
+    if (Number.isFinite(record.createdAt) && Date.now() - record.createdAt > 15 * 60 * 1000) return false;
+    const message = Number.isInteger(messageId) ? context.chat?.[messageId] : null;
+    if (!message || message.is_user || message.is_system || message[EPHEMERAL_FLAG]) return false;
+    attachExpansionRecord(message, record);
+    await saveRefinedChat();
+    return true;
+}
 
 export function markFreshGeneration() {
     generationEpoch++;
@@ -334,7 +357,7 @@ export function turnEnforcementActive(settings = getSettings()) {
  * replacement, e.g. '' when the budget dropped the profile) override {{definitions}} —
  * only the reply tail / history header pass them; internal prompts keep the full profile.
  */
-export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, step = null, stepsList = null, currentDraft = null, originalDraft = null, draftPlain = null, draftMessageId = null, story = null, agent = null, previous = null, definitionsFields = null, definitionsText = null }) {
+export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, step = null, stepsList = null, currentDraft = null, originalDraft = null, draftPlain = null, draftMessageId = null, story = null, agent = null, previous = null, definitionsFields = null, definitionsText = null, expansion = undefined }) {
     const fieldLookup = new Map((settings.fields ?? []).map(f => [String(f?.name ?? '').trim().toLowerCase(), String(f?.name ?? '')]));
     const list = Array.isArray(stepsList) ? stepsList : (Array.isArray(settings.steps) ? settings.steps : []);
     const stepLookup = new Map(list.map(s => [String(s?.name ?? '').trim().toLowerCase(), String(s?.name ?? '')]));
@@ -370,6 +393,14 @@ export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, 
         if (m === 'chat') return chatExcerpt(excerptChat, lookback);
         const chatN = m.match(/^chat:(\d+)$/);
         if (chatN) return chatExcerpt(excerptChat, Number(chatN[1]));
+        // Refinement-only expansion macros: `expansion` is the record of the reply being
+        // refined ({} = none stored). Without it (expansion prompts, tail) they stay intact.
+        if (expansion !== undefined && (m === 'expansions' || m === 'compact_brief' || m.startsWith('expansion:'))) {
+            const record = pickRecordObject(expansion);
+            if (m === 'expansions') return record ? formatExpansionBlocks(record, settings.steps) : NO_EXPANSIONS;
+            if (m === 'compact_brief') return typeof record?.compactBrief === 'string' ? record.compactBrief : '';
+            return expansionOutput(record, raw.slice(10));
+        }
         if (m === 'steps') return stepBlocks(list, stepOutputs).join('\n\n') || '(no step outputs yet)';
         if (m.startsWith('field:')) {
             const canonical = fieldLookup.get(raw.slice(6).trim().toLowerCase());
@@ -400,6 +431,10 @@ export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, 
         if (m === 'scene') return getSceneText(chat ?? undefined);
         return null;
     };
+}
+
+function pickRecordObject(value) {
+    return value && typeof value === 'object' && value.stepOutputs && typeof value.stepOutputs === 'object' ? value : null;
 }
 
 export function expandMacros(template, resolve) {
@@ -715,6 +750,7 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
     if (!settings.expansionEnabled && !directive && !agentWanted && !(gmEngine && gmHasWork()) && !briefMode && !styleDirective(settings)) return null;
 
     if (inject) {
+        pendingExpansion = null;
         clearPromptTail();
         // The previous generation's reply-field selection must never reach this one.
         clearReplyFields();
@@ -730,7 +766,7 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
     const control = createGenerationControl();
     const isDryRun = !inject;
     const styleText = styleDirective(settings, { char: char.name, user: context.name1 });
-    activityStart({ status: `${isDryRun ? 'Dry run' : 'Pipeline'} · ${char.name}` });
+    activityStart({ status: `${isDryRun ? 'Dry run' : 'Pipeline'} · ${char.name}`, clearLog: true });
     let failed = false;
     let summary = isDryRun ? 'Dry run finished' : 'State block injected';
     try {
@@ -1004,6 +1040,9 @@ export async function runPipeline({ chat = null, inject = true, bootstrap = true
             briefStatus,
         };
         if (!inject) return recordLastRun({ char, profile, stepOutputs, stepStats, injectionText, storyDirective: directive?.text ?? '', ...agentRecord }, 'expansion', 'dry run');
+        // Real generation: remember what produced the reply about to be written, so refinement
+        // can read it from that message (see attachPendingExpansion).
+        pendingExpansion = buildExpansionRecord({ stepsList: settings.steps, stepOutputs, compactBrief: distilled, chatId: context.chatId ?? null });
 
         if (useTail) {
             if (injectionText) {
@@ -1100,6 +1139,53 @@ export function effectiveRefinementSteps(settings) {
     return steps;
 }
 
+/** 'manual' when the user runs the pass themselves; anything else (built-ins included) is 'auto'. */
+export function refinementPassTrigger(step) {
+    return step?.trigger === 'manual' && !step?.builtin ? 'manual' : 'auto';
+}
+
+/** The passes that run automatically after a fresh reply (trigger 'auto', plus Directive Enforcement). */
+export function autoRefinementSteps(settings) {
+    return effectiveRefinementSteps(settings).filter(s => refinementPassTrigger(s) === 'auto');
+}
+
+export function hasAutoRefinementPasses(settings) {
+    return autoRefinementSteps(settings).length > 0;
+}
+
+/** Names of the enabled user passes (manual and auto) a manual run can pick from. */
+export function manualRefinementPassNames(settings = getSettings()) {
+    return effectiveRefinementSteps(settings).filter(s => !s.builtin).map(s => s.name || 'Unnamed pass');
+}
+
+/**
+ * Steps a run executes. Manual runs: exactly the named passes, in configured order, regardless of
+ * trigger. Dry runs preview every effective pass. Automatic runs: the 'auto' passes only.
+ */
+function selectRefinementSteps(settings, { passes = null, manual = false, dryRun = false } = {}) {
+    if (manual) {
+        const wanted = new Set((passes ?? []).map(n => String(n).trim().toLowerCase()));
+        return effectiveRefinementSteps(settings).filter(s => wanted.has(String(s.name || 'Unnamed pass').trim().toLowerCase()));
+    }
+    return dryRun ? effectiveRefinementSteps(settings) : autoRefinementSteps(settings);
+}
+
+/**
+ * Manual refinement of any character message with the chosen passes (names, or null/'all' for
+ * every enabled pass). Toasts when busy or nothing matches; never runs the profile auto-update.
+ */
+export async function runManualRefinement(messageId, passNames = null) {
+    const settings = getSettings();
+    if (!settings.enabled) { toastr.warning('SmartTavern is disabled.', 'SmartTavern'); return null; }
+    if (isRefinementBusy()) { toastr.warning('A refinement is already running.', 'SmartTavern'); return null; }
+    const all = manualRefinementPassNames(settings);
+    const names = Array.isArray(passNames) && passNames.length ? passNames : all;
+    if (!names.length) { toastr.warning('No refinement passes are enabled.', 'SmartTavern'); return null; }
+    const result = await runRefinementPipeline(messageId, { passes: names });
+    if (!result) toastr.warning('Could not refine that message.', 'SmartTavern');
+    return result;
+}
+
 /** Strips audit blocks, stray refinement tags, reasoning blocks and a surrounding code fence. */
 function stripRefinedNoise(text) {
     let out = stripThinkBlocks(String(text ?? '')).trim();
@@ -1194,7 +1280,12 @@ function appendRefinementSwipe(message, draft, originalDraft) {
     for (let index = 0; index < message.swipes.length; index++) {
         message.swipe_info[index] ??= makeInfo();
     }
+    const record = pickExpansionRecord(message);
     message.swipe_info[message.swipes.length] = makeInfo();
+    if (record) {
+        const info = message.swipe_info[message.swipes.length];
+        info.extra[EXPANSION_KEY] = JSON.parse(JSON.stringify(record));
+    }
     message.swipes.push(draft);
     message.swipe_id = message.swipes.length - 1;
 }
@@ -1213,26 +1304,36 @@ function appendRefinementSwipe(message, draft, originalDraft) {
  * @param {{dryRun?: boolean, bootstrap?: boolean}} [options]
  * @returns {Promise<{char, profile, stepOutputs, stepStats, workingDraft, changed}|null>}
  */
-export function runRefinementPipeline(messageId, { dryRun = false, bootstrap = true } = {}) {
+export function runRefinementPipeline(messageId, { dryRun = false, bootstrap = true, passes = null } = {}) {
     const settings = getSettings();
+    // `passes` (array of pass names) marks a MANUAL run: it works on any character
+    // message, needs no fresh reply, ignores the refinement master toggle and each
+    // pass's trigger, and may re-refine an already refined message.
+    const manual = !dryRun && Array.isArray(passes);
     // Every non-dry-run early exit must take down a pre-veil (see armPreVeil) so the
     // message can never stay blurred; dismissVeil is a no-op when no veil is active.
     const bail = () => {
         if (!dryRun) dismissVeil(messageId);
         return Promise.resolve(null);
     };
-    if (!settings.enabled || !settings.refinementEnabled || isInternalGeneration()) return bail();
+    if (!settings.enabled || (!manual && !settings.refinementEnabled) || isInternalGeneration()) return bail();
     // Fresh generations only: an existing message re-rendered (new chat load, scrollback)
     // must never be refined or veiled. The mark is consumed now, synchronously, so a
     // re-fired render event cannot enqueue the same reply twice.
     // Invalid targets (user/system/hidden/narration messages, already refined, no
     // character) must not burn the mark either; checked again at run time below.
-    if (!refinementTarget(messageId, dryRun)) return bail();
-    if (!dryRun && !consumeFreshReply()) return bail();
+    if (!refinementTarget(messageId, dryRun, manual)) return bail();
+    if (manual) {
+        if (!selectRefinementSteps(settings, { passes, manual }).length) return bail();
+    } else if (!dryRun) {
+        if (!consumeFreshReply()) return bail();
+        // Only manual passes enabled: nothing runs automatically (the veil never armed).
+        if (!hasAutoRefinementPasses(settings)) return bail();
+    }
     refinementPending++;
     const run = refinementChain.then(async () => {
         try {
-            return await runRefinementNow(messageId, { dryRun, bootstrap });
+            return await runRefinementNow(messageId, { dryRun, bootstrap, passes, manual });
         } finally {
             // Early exits skip the inner finally; revealVeil already removed the entry of
             // a completed run, so this never cuts a reveal animation short.
@@ -1245,30 +1346,30 @@ export function runRefinementPipeline(messageId, { dryRun = false, bootstrap = t
 }
 
 /** The draft message and its character when a refinement may run on `messageId`, else null. */
-function refinementTarget(messageId, dryRun) {
+function refinementTarget(messageId, dryRun, manual = false) {
     const context = getContext();
     const arr = context.chat ?? [];
     const message = Number.isInteger(messageId) ? arr[messageId] : null;
     if (!message || message.is_user || message.is_system || message[EPHEMERAL_FLAG] || message.is_hidden || message.extra?.smarttavernNarration) return null;
     if (!String(message.mes ?? '').trim()) return null;
     // Refined once already: swipe views and re-renders must not refine again.
-    if (!dryRun && isPlainObject(message.extra) && message.extra.smarttavernRefined) return null;
+    if (!dryRun && !manual && isPlainObject(message.extra) && message.extra.smarttavernRefined) return null;
     const char = context.groupId
         ? (resolveMemberByMessageName(message.name) ?? resolveTargetChar(arr))
         : (getMainCharacter() ?? resolveTargetChar(arr));
     return char ? { arr, message, char } : null;
 }
 
-async function runRefinementNow(messageId, { dryRun, bootstrap }) {
+async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, manual = false }) {
     const context = getContext();
     const isCurrentChat = captureChatScope();
     const epoch = generationEpoch;
     const settings = getSettings();
-    if (!settings.enabled || !settings.refinementEnabled) return null;
+    if (!settings.enabled || (!manual && !settings.refinementEnabled)) return null;
     if (isInternalGeneration()) return null;
 
     // Validity is judged at run time: a queued run sees the chat as it is now.
-    const target = refinementTarget(messageId, dryRun);
+    const target = refinementTarget(messageId, dryRun, manual);
     if (!target) return null;
     const { arr, message, char } = target;
     const originalDraft = String(message.mes ?? '').trim();
@@ -1276,13 +1377,13 @@ async function runRefinementNow(messageId, { dryRun, bootstrap }) {
     let expectedSwipe = message.swipe_id;
     const isCurrentDraft = () => isCurrentChat() && arr[messageId] === message
         && message.mes === expectedDraft && message.swipe_id === expectedSwipe
-        && settings.enabled && settings.refinementEnabled
+        && settings.enabled && (manual || settings.refinementEnabled)
         // Group chats: the next member's generation bumps the epoch while this member is
         // still being refined; message identity, text and swipe checks already guard
         // against swipes and regenerates there.
         && (dryRun || !!context.groupId || generationEpoch === epoch);
 
-    const steps = effectiveRefinementSteps(settings);
+    const steps = selectRefinementSteps(settings, { passes, manual, dryRun });
     const control = createGenerationControl();
     control.accepted = false;
     if (!dryRun) activeRefinement = control;
@@ -1312,7 +1413,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap }) {
     let refinementSwipeAdded = false;
     const failureKey = bootstrapKey(char);
 
-    activityStart({ status: `${dryRun ? 'Refinement dry run' : 'Refining reply'} · ${char.name}` });
+    activityStart({ status: `${dryRun ? 'Refinement dry run' : 'Refining reply'} · ${char.name}`, clearLog: true });
     try {
         if (bootstrap && settings.bootstrapOnFirstMessage && !store.profiles[key] && !failedBootstraps.has(failureKey)) {
             try {
@@ -1379,6 +1480,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap }) {
                     currentDraft: surgical ? numberedDraft(currentDraft) : currentDraft,
                     draftPlain: currentDraft,
                     originalDraft, draftMessageId: messageId, story: storyCtx,
+                    expansion: pickExpansionRecord(message) ?? {},
                     agent: { brief: getTurnBrief(), rollsText: rollsMacroText(agentTurnRequirements().rolls) },
                 });
                 // Reply style: every pass is told the perspective/length target (unless its prompt
@@ -1583,6 +1685,8 @@ export async function smarttavernInterceptor(chat, _contextSize, _abort, type) {
         if (isInternalGeneration()) return;
         const settings = getSettings();
         if (type === 'quiet' || type === 'impersonate') return;
+        // Any real generation starts without a leftover expansion record; only this run may set one.
+        discardPendingExpansion();
         if (!settings.enabled) return;
         if (settings.refinementEnabled) {
             // A real generation is starting: mark the reply that is about to be rendered as
@@ -1616,7 +1720,7 @@ export async function smarttavernInterceptor(chat, _contextSize, _abort, type) {
         // effectiveRefinementSteps (the enforcement pass joins the veil chips). Still
         // before any reply token renders — the reply only starts after this returns.
         if (settings.refinementEnabled && settings.refinementDisplay === 'veiled'
-            && effectiveRefinementSteps(settings).length) {
+            && autoRefinementSteps(settings).length) {
             armPreVeil({ isValid: () => hasFreshReply() });
         }
     } catch (error) {

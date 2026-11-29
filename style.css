@@ -1358,3 +1358,8 @@ dialog.smarttavern_user_popup {
     flex: 0 0 64px;
     min-width: 0;
 }
+
+.mes[is_user="true"] .smarttavern_refine_btn,
+.mes[is_system="true"] .smarttavern_refine_btn {
+    display: none;
+}

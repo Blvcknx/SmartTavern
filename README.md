@@ -102,6 +102,7 @@ Full settings live in the floating panel (Settings tab); the **Extensions → Sm
 | Enable SmartTavern | Master toggle for the pipeline injection |
 | Enable expansion | Master toggle for the pre-reply context pipeline (on by default) |
 | Enable refinement | Master toggle for the post-reply editing pipeline (on by default) |
+| Pass trigger (per refinement pass) | **Runs: Automatically** (default) or **Only when I trigger it**. Manual passes never run after a reply; see [Manual refinement](#manual-refinement). If no enabled pass is automatic, nothing is veiled and the profile auto-update, scene tracker and GM tick run right after the reply. Directive Enforcement is always automatic |
 | Refinement display | **Veiled** (default): the fresh reply is blurred in chat until the final pass lands — pass progress shows as chips on the message and a hold-to-peek button can partially unblur it. **Off**: every pass lands visibly. The veil only ever appears on a freshly generated reply — never on chat loads or a new chat's greeting. |
 | Allow hold-to-peek | Shows the hold-to-peek button on the veil (on by default) |
 | That's enough (veil button) | Stops refinement immediately and keeps the last completed pass, or the original draft if no pass has finished. The unfinished pass is discarded. |
@@ -153,6 +154,14 @@ Full settings live in the floating panel (Settings tab); the **Extensions → Sm
 
 Reasoning is separate from the XML editing contract: a model can think before producing edit tags. On may increase latency substantially. Native Claude and Gemini use ST's effort-to-thinking-budget mapping; some models require reasoning or their adapter cannot explicitly disable it. Custom OpenAI-compatible endpoints receive an explicit `reasoning_effort` body field. Unsupported Off requests surface for review instead of retrying with thinking enabled. OpenAI reasoning modes omit incompatible temperature settings without changing the saved control. Planner, profile maintenance and other non-step calls retain their existing behavior.
 
+### Manual refinement
+
+Every character message has a **SmartTavern: refine** button (wand-with-sparkles icon) in its message actions menu (the ellipsis). It opens a menu with **All enabled passes** plus each enabled pass by name (automatic and manual); choosing one runs it on that message, not only the latest, whether or not the reply is fresh. It uses the same machinery as automatic refinement (veil, review on failure, inflation guard, refinement swipe, expansion macros read from the message) and works even when **Enable refinement** is off. A message that was already refined can be refined again. `/smarttavern-refine [pass name]` does the same for the last character message. A run while another refinement is in progress is refused with a notice. The extensions (wand) menu also has **SmartTavern: Refine a reply…**, which lets you pick one of the last 10 character messages and either all enabled passes or a single pass (manual ones are marked); other UI can call `window.SmartTavern.refineMessage(messageId)` and `window.SmartTavern.refinePassNames()`.
+
+The activity log is cleared at the start of each expansion or refinement run (setting **Clear the log at the start of each run**, on by default, in the log's header); background work such as the scene tracker, GM tick and profile updates never clears a run in progress.
+
+Manual runs never trigger the profile auto-update, scene tracker or GM tick; those follow only automatic replies. The expansion record that produced a reply is attached to the message even when refinement is switched off, so later manual refinements see its outputs.
+
 ### Refinement guardrails
 
 Every completed refinement pass is checked only for an empty reply payload. An explicit `<audit>PASS</audit>` without a reply wrapper keeps the current draft. There are no length, similarity, placeholder, repetition, or tag-format filters for refinement. Other internal calls retain their generation sanity checks.
@@ -176,12 +185,13 @@ Each refinement pass streams progress to the activity display and the reply veil
 | `{{previous}}` | Expansion steps: this step's previous output in this chat, or `(none yet)` (see [Lean context](#lean-context)) |
 | `{{steps}}` | Earlier completed outputs in a step prompt; all generated outputs in the reply-tail template, in configured order |
 | `{{draft}}` / `{{original_draft}}` | Refinement passes only: the current working draft / the original reply before any pass touched it. In surgical passes `{{draft}}` renders the numbered paragraphs; `{{draft_plain}}` gives the unnumbered working draft, `{{draft_paragraphs}}` forces the numbered rendering in any pass |
+| `{{expansion:Name}}` / `{{expansions}}` / `{{compact_brief}}` | Refinement passes only: one expansion block's output for the reply being refined (case-insensitive, empty when that block did not run) / all of its outputs as `[Name]` blocks in configured order, or `(no expansion outputs for this reply)` / the compact brief sent for that reply (brief mode), else empty. The record is stored with the reply and its swipe, so refined swipes, swipe changes and manual refinement of older replies read their own outputs |
 | `{{scene}}` | The shared scene state as `key: value` lines (`location`, `time`, `weather` first), or `(no scene facts yet)` — see [Scene state](#scene-state) |
 | `{{story}}` | The compiled scene directive text (Story Director; never contains secrets or future chapters) |
 | `{{style}}` | The reply style directive (perspective and length, see [Reply style](#reply-style)), or empty while both are off |
 | `{{must}}` / `{{beat}}` / `{{chapter}}` / `{{ledger}}` | The required event / the current beat text / the current chapter line / the fact ledger |
 
-These macros also work in the reply-tail template. Include `{{steps}}` or selected `{{step:Name}}` references to supply the generated assessments. `{{step:Name}}` and `{{steps}}` resolve against the list of the pipeline the prompt belongs to — a refinement pass never sees expansion outputs, and vice versa. Unknown macros are left intact for SillyTavern's own substitution pass. The Results tab shows the assembled reply context (expansion) and the final refined reply (refinement) so you can inspect exactly what each pipeline produced.
+These macros also work in the reply-tail template. Include `{{steps}}` or selected `{{step:Name}}` references to supply the generated assessments. `{{step:Name}}` and `{{steps}}` resolve against the list of the pipeline the prompt belongs to — refinement passes see earlier refinement passes, expansion steps see earlier expansion steps. To read expansion outputs from a refinement pass use `{{expansion:Name}}`, `{{expansions}}` or `{{compact_brief}}`; these are not available in expansion prompts. Unknown macros are left intact for SillyTavern's own substitution pass. The Results tab shows the assembled reply context (expansion) and the final refined reply (refinement) so you can inspect exactly what each pipeline produced.
 
 ### Surgical refinement (edit modes)
 
@@ -456,6 +466,7 @@ suite.
 | `/smarttavern-update [char]` | `/st-update` | Run a profile update now |
 | `/smarttavern-rebuild [char]` | `/st-rebuild` | Full rewrite from the card (bootstrap prompt) |
 | `/smarttavern-reset [char]` | `/st-reset` | Delete the stored profile |
+| `/smarttavern-refine [pass name]` | `/st-refine` | Run refinement passes on the last character message now: no argument = all enabled passes; an unknown name lists the valid ones |
 | `/smarttavern-run` | `/st-run` | Dry run of every enabled pipeline (expansion, then refinement); shows raw outputs |
 | `/smarttavern-craft <seed>` | `/st-craft` | Craft a Story Director bible for this chat |
 | `/smarttavern-beat <note>` | `/st-beat` | Compile the next story beat (optional steering note) |

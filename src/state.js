@@ -433,6 +433,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // Floating UI: the summoned panel, the avatar context menu and the wand-menu button.
     // `ui` stores the last open tab and the panel position (null = default, left-center).
     disableFloatingUI: false,
+    // Clear the activity log at the start of each expansion/refinement run (newest on top).
+    autoClearLog: true,
     ui: { tab: 'profile', x: null, y: null },
     fields: clone(DEFAULT_FIELDS),
     steps: clone(DEFAULT_STEPS),                 // expansion steps (pre-reply context)
@@ -577,6 +579,12 @@ function normalizeSettings(settings, isNewInstall = false) {
         const editMode = step.editMode === 'surgical' ? 'surgical' : 'full';
         if (step.editMode !== editMode) {
             step.editMode = editMode;
+            changed = true;
+        }
+        // Trigger: 'auto' (every fresh reply) or 'manual' (only when the user runs it).
+        const trigger = step.trigger === 'manual' ? 'manual' : 'auto';
+        if (step.trigger !== trigger) {
+            step.trigger = trigger;
             changed = true;
         }
     }

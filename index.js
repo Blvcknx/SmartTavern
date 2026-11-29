@@ -5,8 +5,9 @@ import { getContext } from '../../../extensions.js';
 import { loadSettings, getSettings, log, warn } from './src/state.js';
 import {
     smarttavernInterceptor, sweepEphemeral, resetBootstrapFailures,
-    runRefinementPipeline, hasFreshReply, cancelFreshReply,
+    runRefinementPipeline, hasAutoRefinementPasses, hasFreshReply, cancelFreshReply, attachPendingExpansion, discardPendingExpansion,
 } from './src/pipeline.js';
+import { isInternalGeneration } from './src/gen.js';
 import { maybeAutoUpdate } from './src/profiles.js';
 import { maybeTrackScene } from './src/scene.js';
 import { onStoryCharacterReply, resetStoryGenerationState } from './src/story.js';
@@ -40,6 +41,8 @@ async function initSmartTavern() {
     // so the real chat history should never contain ephemeral messages.
     context.eventSource.on(events.GENERATION_ENDED, () => {
         sweepEphemeral();
+        // No discard here: with streaming, ST emits GENERATION_ENDED before the reply
+        // renders. The pending record is replaced by the next run and expires on its own.
         // An armed pre-veil observer must never outlive its generation (ST awaits render
         // listeners before this event, so the reply node already exists by now).
         disarmPreVeil();
@@ -47,6 +50,7 @@ async function initSmartTavern() {
     context.eventSource.on(events.MESSAGE_DELETED, () => sweepEphemeral());
     context.eventSource.on(events.CHAT_CHANGED, () => {
         cancelFreshReply();
+        discardPendingExpansion();
         sweepEphemeral();
         resetBootstrapFailures();
         resetStoryGenerationState();
@@ -60,6 +64,7 @@ async function initSmartTavern() {
         dismissAllVeils();
     });
     context.eventSource.on(events.GENERATION_STOPPED, () => {
+        // A stopped stream still renders its partial reply, which keeps its record.
         cancelFreshReply();
         dismissAllVeils();
     });
@@ -105,7 +110,8 @@ function onMessageReceived(messageId) {
         const settings = getSettings();
         // When refinement is active the auto-update runs after refinement completes
         // (see onCharacterMessageRendered) so it reads the refined reply.
-        if (settings.enabled && settings.refinementEnabled) return;
+        // With no automatic pass nothing is deferred: refinement finishes "empty" right away.
+        if (settings.enabled && settings.refinementEnabled && hasAutoRefinementPasses(settings)) return;
         maybeAutoUpdate(message);
         // Scene tracker: same moment and order as the profile auto-update. Both are
         // fire-and-forget background calls; neither waits for the other. The GM tick
@@ -122,8 +128,20 @@ async function onCharacterMessageRendered(messageId, type) {
         const settings = getSettings();
         // Every early exit also drops a pre-veil (armPreVeil) so a blurred
         // "Drafting reply…" message can never stay stuck.
-        if (!settings.enabled || !settings.refinementEnabled) { dismissVeil(messageId); return; }
+        if (!settings.enabled) { dismissVeil(messageId); return; }
         if (context.chat?.[messageId]?.extra?.smarttavernNarration) { dismissVeil(messageId); return; }
+        // The expansion outputs that produced this reply travel with the message (and swipe)
+        // so refinement macros read the right record, now or on a later manual refine —
+        // even while automatic refinement is switched off.
+        if (type !== 'first_message' && type !== 'smarttavern_narration') await attachPendingExpansion(messageId);
+        if (!settings.refinementEnabled) { dismissVeil(messageId); return; }
+        // Only manual passes (or none): nothing refines automatically. MESSAGE_RECEIVED already
+        // ran the post-reply hooks, so just take down any veil and consume the fresh mark.
+        if (!hasAutoRefinementPasses(settings)) {
+            if (type !== 'first_message' && hasFreshReply()) cancelFreshReply();
+            dismissVeil(messageId);
+            return;
+        }
         // Only freshly GENERATED replies are refined — never a character greeting
         // ('first_message' fires when a new chat starts or a card is re-created) and
         // never messages that are merely re-rendered (chat loads, scrollback).

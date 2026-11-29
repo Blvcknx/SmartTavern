@@ -276,3 +276,84 @@ export function formatBriefDetailed(rawOutput, maxWords = BRIEF_DEFAULT_WORDS, s
     const text = renderBrief(trimmed);
     return { text, keep: text ? trimmed.keep.join('; ') : '' };
 }
+
+// --------------------------------------------------------------------------------------------
+// Expansion record: the expansion outputs / compact brief that produced ONE reply, stored on
+// the message (message.extra) and on its swipe (swipe_info[i].extra) so refinement passes can
+// read them through {{expansion:Name}} / {{expansions}} / {{compact_brief}}.
+// --------------------------------------------------------------------------------------------
+
+export const EXPANSION_KEY = 'smarttavern_expansion';
+export const EXPANSION_OUTPUT_CAP = 6000;
+export const NO_EXPANSIONS = '(no expansion outputs for this reply)';
+
+/** Builds a storable record from enabled steps' outputs; null when nothing is worth keeping. */
+export function buildExpansionRecord({ stepsList, stepOutputs, compactBrief = '', chatId = null, createdAt = Date.now() } = {}) {
+    const outputs = {};
+    for (const step of (Array.isArray(stepsList) ? stepsList : [])) {
+        if (!step || step.enabled === false || typeof step.name !== 'string' || step.name === '__proto__') continue;
+        const text = String(stepOutputs?.[step.name] ?? '').trim();
+        if (text) outputs[step.name] = text.slice(0, EXPANSION_OUTPUT_CAP);
+    }
+    const brief = String(compactBrief ?? '').trim().slice(0, EXPANSION_OUTPUT_CAP);
+    if (!Object.keys(outputs).length && !brief) return null;
+    return { stepOutputs: outputs, compactBrief: brief, chatId, createdAt };
+}
+
+/** Plain-JSON validity check for a record read back from a chat file. */
+export function isExpansionRecord(value) {
+    return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+        && value.stepOutputs && typeof value.stepOutputs === 'object' && !Array.isArray(value.stepOutputs);
+}
+
+/** The record of the message's active swipe, falling back to message.extra; null when none. */
+export function pickExpansionRecord(message) {
+    if (!message || typeof message !== 'object') return null;
+    const info = Array.isArray(message.swipe_info) && Number.isInteger(message.swipe_id) ? message.swipe_info[message.swipe_id] : null;
+    const own = info?.extra?.[EXPANSION_KEY];
+    if (isExpansionRecord(own)) return own;
+    const shared = message.extra?.[EXPANSION_KEY];
+    return isExpansionRecord(shared) ? shared : null;
+}
+
+/** Case-insensitive output lookup; '' when absent. */
+export function expansionOutput(record, name) {
+    const wanted = String(name ?? '').trim().toLowerCase();
+    if (!wanted || !isExpansionRecord(record)) return '';
+    for (const [key, value] of Object.entries(record.stepOutputs)) {
+        if (key.trim().toLowerCase() === wanted) return typeof value === 'string' ? value : '';
+    }
+    return '';
+}
+
+/** "[Name]\noutput" blocks in configured order (record-only names last), or the placeholder. */
+export function formatExpansionBlocks(record, stepsList = []) {
+    if (!isExpansionRecord(record)) return NO_EXPANSIONS;
+    const seen = new Set();
+    const names = [];
+    for (const step of (Array.isArray(stepsList) ? stepsList : [])) {
+        const name = step?.name;
+        if (typeof name === 'string' && Object.hasOwn(record.stepOutputs, name) && !seen.has(name)) { seen.add(name); names.push(name); }
+    }
+    for (const name of Object.keys(record.stepOutputs)) if (!seen.has(name)) names.push(name);
+    const parts = names
+        .map(name => [name, String(record.stepOutputs[name] ?? '').trim()])
+        .filter(([, text]) => text)
+        .map(([name, text]) => `[${name}]\n${text}`);
+    return parts.join('\n\n') || NO_EXPANSIONS;
+}
+
+/** Writes the record onto the message and its active swipe entry (when swipe_info exists). */
+export function attachExpansionRecord(message, record) {
+    if (!message || typeof message !== 'object' || !record) return;
+    const copy = () => JSON.parse(JSON.stringify(record));
+    if (!message.extra || typeof message.extra !== 'object') message.extra = {};
+    message.extra[EXPANSION_KEY] = copy();
+    if (Array.isArray(message.swipe_info) && Number.isInteger(message.swipe_id)) {
+        const info = message.swipe_info[message.swipe_id];
+        if (info && typeof info === 'object') {
+            if (!info.extra || typeof info.extra !== 'object') info.extra = {};
+            info.extra[EXPANSION_KEY] = copy();
+        }
+    }
+}

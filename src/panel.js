@@ -384,7 +384,7 @@ function buildPanelHtml() {
                     Passes run strictly in order against the fresh reply: each receives the current draft
                     via {{draft}} (pass 1 starts from {{original_draft}}). Wrap the revised reply in
                     &lt;revised_reply&gt;...&lt;/revised_reply&gt; or answer &lt;audit&gt;PASS&lt;/audit&gt; to keep the draft.
-                    Same macros as expansion steps, plus {{draft}} / {{original_draft}}. Each pass may pin
+                    Same macros as expansion steps, plus {{draft}} / {{original_draft}} and {{expansion:Name}} / {{expansions}} / {{compact_brief}} (the expansion outputs behind the reply being refined). Each pass may pin
                     its own Connection Manager profile and lookback.
                 </div>
                 <div id="smarttavern_refinement_steps"></div>
@@ -1163,7 +1163,7 @@ function renderStepEditor() {
 /** Renders one pipeline's editable step cards into `container`. */
 function renderStepCards($container, steps, { refinement = false } = {}) {
     const placeholder = refinement
-        ? 'Prompt for this pass. Macros: {{char}}, {{user}}, {{card}}, {{definitions}}, {{chat}}, {{chat:N}}, {{field:Name}}, {{step:Name}}, {{draft}}, {{original_draft}}, {{draft_plain}}, {{draft_paragraphs}}. Surgical passes receive the draft as numbered paragraphs; the model returns <replace id="N"><find>exact text</find><with>replacement</with></replace> for phrases or sentences, or <edit id="N">…</edit> / <delete id="N"/> / <insert after="N">…</insert> (or <audit>PASS</audit> to keep the draft). Full passes wrap the whole revised reply in <revised_reply></revised_reply> instead.'
+        ? 'Prompt for this pass. Macros: {{char}}, {{user}}, {{card}}, {{definitions}}, {{chat}}, {{chat:N}}, {{field:Name}}, {{step:Name}}, {{draft}}, {{original_draft}}, {{draft_plain}}, {{draft_paragraphs}}, {{expansion:Name}}, {{expansions}}, {{compact_brief}}. Surgical passes receive the draft as numbered paragraphs; the model returns <replace id="N"><find>exact text</find><with>replacement</with></replace> for phrases or sentences, or <edit id="N">…</edit> / <delete id="N"/> / <insert after="N">…</insert> (or <audit>PASS</audit> to keep the draft). Full passes wrap the whole revised reply in <revised_reply></revised_reply> instead.'
         : 'Prompt for this step. Macros: {{char}}, {{user}}, {{card}}, {{definitions}}, {{chat}}, {{chat:N}}, {{field:Name}}, {{step:Name}}, {{steps}}, {{previous}} (this step\'s previous output).';
     $container.empty();
     steps.forEach((step, index) => {
@@ -1182,6 +1182,11 @@ function renderStepCards($container, steps, { refinement = false } = {}) {
                     <select class="smarttavern_step_editmode" title="How this pass may change the draft. Surgical: the draft is sent as numbered paragraphs and the model returns only changed phrases, sentences or paragraphs (much faster). Full: the model rewrites and returns the whole reply.">
                         <option value="surgical"${editMode === 'surgical' ? ' selected' : ''}>Surgical edits</option>
                         <option value="full"${editMode === 'full' ? ' selected' : ''}>Full rewrite</option>
+                    </select>` : ''}
+                    ${refinement ? `
+                    <select class="smarttavern_step_trigger" title="When this pass runs. Automatically: after every fresh reply. Only when I trigger it: never on its own; use the SmartTavern refine button in a message's actions menu or /smarttavern-refine.">
+                        <option value="auto"${step.trigger !== 'manual' ? ' selected' : ''}>Runs: Automatically</option>
+                        <option value="manual"${step.trigger === 'manual' ? ' selected' : ''}>Runs: Only when I trigger it</option>
                     </select>` : ''}
                     ${refinement ? '' : `
                     <select class="smarttavern_step_role" title="Role for history injection; prompt-end mode uses the tail role from Settings">
@@ -1279,6 +1284,10 @@ function renderStepCards($container, steps, { refinement = false } = {}) {
         });
         card.find('.smarttavern_step_editmode').on('change', function () {
             steps[index].editMode = String(/** @type {HTMLSelectElement} */ (this).value);
+            saveSettings();
+        });
+        card.find('.smarttavern_step_trigger').on('change', function () {
+            steps[index].trigger = /** @type {HTMLSelectElement} */ (this).value === 'manual' ? 'manual' : 'auto';
             saveSettings();
         });
         card.find('.smarttavern_step_name').on('input', function () {
@@ -1440,7 +1449,7 @@ function addStep(listKey) {
         lookback: null,
         // New refinement passes start surgical — the fast default. Full rewrites
         // stay one select away for prompts that need them.
-        ...(listKey === 'refinementSteps' ? { editMode: 'surgical' } : { activation: 'always', keywords: '', reuseUnchanged: false, priority: 50 }),
+        ...(listKey === 'refinementSteps' ? { editMode: 'surgical', trigger: 'auto' } : { activation: 'always', keywords: '', reuseUnchanged: false, priority: 50 }),
         prompt: '',
     });
     saveSettings();

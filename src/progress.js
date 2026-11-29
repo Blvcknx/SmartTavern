@@ -4,7 +4,7 @@
 // call with its output content as it arrives. Internal calls are not token-streamed, so
 // content appears per completed call; a spinner row marks the call in flight.
 import { getContext } from '../../../../extensions.js';
-import { getSettings } from './state.js';
+import { getSettings, saveSettings } from './state.js';
 import { chipsHtml, setChipState } from './chips.js';
 
 const IDLE_HIDE_MS = 15000;
@@ -32,6 +32,19 @@ function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, ch => htmlEscapes[ch]);
 }
 
+/** Pure: should this activityStart wipe the log? Only top-level runs that asked for it, when idle. */
+export function shouldClearLog(settings, runCount, clearLog) {
+    return Boolean(clearLog) && runCount === 0 && settings?.autoClearLog !== false;
+}
+
+/** Empties the retained log entries (the "Clear log" button and auto-clear share this). */
+export function activityClearLog() {
+    if (!$log) return;
+    $log.empty();
+    errorPending = false;
+    render();
+}
+
 function floatingAllowed() {
     return !Boolean(getSettings().disableFloatingUI);
 }
@@ -52,6 +65,7 @@ function build() {
                     <button type="button" class="smarttavern_act_clear" title="Clear retained activity entries">Clear log</button>
                     <button type="button" class="smarttavern_act_close" title="Collapse activity" aria-label="Collapse activity"><i class="fa-solid fa-xmark"></i></button>
                 </div>
+                <label class="smarttavern_act_autoclear checkbox" title="When on, a new expansion or refinement run clears the previous run's log entries first."><input type="checkbox" class="smarttavern_act_autoclear_box"><span>Clear the log at the start of each run</span></label>
                 <div class="smarttavern_act_steps"></div>
                 <div class="smarttavern_act_refinement_controls" hidden></div>
                 <div class="smarttavern_act_agent_controls" hidden></div>
@@ -67,11 +81,12 @@ function build() {
     $log = $root.find('.smarttavern_act_log');
     $root.on('click', '#smarttavern_activity_chip', () => setExpanded(!expanded));
     $root.on('click', '.smarttavern_act_close', () => setExpanded(false));
-    $root.on('click', '.smarttavern_act_clear', () => {
-        $log.empty();
-        errorPending = false;
-        render();
+    $root.on('click', '.smarttavern_act_clear', () => activityClearLog());
+    $root.on('change', '.smarttavern_act_autoclear_box', function () {
+        getSettings().autoClearLog = Boolean(this.checked);
+        saveSettings();
     });
+    $root.find('.smarttavern_act_autoclear_box').prop('checked', getSettings().autoClearLog !== false);
     $root.on('click', '.smarttavern_act_read', function () {
         const entry = $(this).closest('.smarttavern_act_entry');
         void readEntry(entry.find('.smarttavern_act_entry_title').text(), entry.find('.smarttavern_act_text').text());
@@ -186,8 +201,9 @@ function applyFloatingState() {
 // --------------------------------------------------------------------------------------------
 
 /** Opens a tracked run (pipeline pass, profile bootstrap/update). Nests safely. */
-export function activityStart({ status = 'Working…' } = {}) {
+export function activityStart({ status = 'Working…', clearLog = false } = {}) {
     build();
+    if (shouldClearLog(getSettings(), runCount, clearLog)) activityClearLog();
     if (runCount === 0) errorPending = false;
     runCount++;
     runStartedAt = Date.now();

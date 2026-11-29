@@ -51,7 +51,7 @@ async function harness(settings = {}, respond = async () => ({ content: 'GENERAT
         'system-messages': "export const system_message_types = { NARRATOR: 'narrator' };",
         'instruct-mode': `export const formatInstructModeChat = (name, text, user, system) => '<' + (system ? 'system' : user ? 'user' : 'assistant') + '>' + text + '</turn>\\n'; export const formatInstructModePrompt = () => '<assistant>';`,
         progress: 'export const activityStart = () => {}; export const activityStatus = status => { context.activityStatuses.push(status); }; export const activityEntry = entry => { context.activityEntries.push(entry); }; export const activityFail = () => {}; export const activityEnd = options => { context.activityEnds.push(options); }; export const activitySteps = () => {}; export const activityStepState = () => {}; export const activityRefinementControls = () => {};',
-        veil: `export const applyVeil = () => ${veiled}; export const setVeilStep = () => {}; export const setVeilStatus = (_id, status) => { context.veilStatuses.push(status); }; export const revealVeil = () => {}; export const dismissVeil = () => {}; export const dismissAllVeils = () => {}; export const disarmPreVeil = () => {}; export const armPreVeil = () => {};`,
+        veil: `export const applyVeil = () => { context.veilApplied = (context.veilApplied ?? 0) + 1; return ${veiled}; }; export const setVeilStep = () => {}; export const setVeilStatus = (_id, status) => { context.veilStatuses.push(status); }; export const revealVeil = () => {}; export const dismissVeil = () => {}; export const dismissAllVeils = () => {}; export const disarmPreVeil = () => {}; export const armPreVeil = () => { context.preVeilArmed = (context.preVeilArmed ?? 0) + 1; };`,
         // Story Director stub: no chat in these tests carries a story, so the whole
         // feature must stay inert. The no-ops mirror story.js's no-story behavior.
         story: `export const previewStoryDirective = () => (${JSON.stringify(directive)}); export const prepareStoryDirective = () => (${JSON.stringify(directive)}); export const storyMacroContext = value => value; export const recordedDirective = () => null; export const compileStoryDirective = () => null; export const hasStory = () => false; export const markStoryBeatDelivered = () => false; export const recordDirectiveInjection = () => {}; export const resetStoryGenerationState = () => {};`,
@@ -3165,4 +3165,92 @@ test('refinement passes carry the style note and a pass that inflates the reply 
     ok.pipeline.markFreshGeneration();
     await ok.pipeline.runRefinementPipeline(1);
     assert.equal(ok.savedChat[1].mes, `${draft} extra`);
+});
+
+test('refinement macros read the expansion record of the message being refined', async () => {
+    const h = await harness({ steps: [step('Plan', 'P'), step('Mood', 'M')], refinementSteps: [step('Edit', 'E1 {{expansion:plan}} | {{expansion:Gone}} | {{expansions}} | {{compact_brief}} | {{steps}}')] },
+        async () => ({ content: '<audit>PASS</audit>' }));
+    h.savedChat.push({ name: 'Alice', mes: 'Draft', extra: { smarttavern_expansion: { stepOutputs: { Mood: 'calm', Plan: 'go' }, compactBrief: 'BRIEF' } } });
+    h.pipeline.markFreshGeneration();
+    await h.pipeline.runRefinementPipeline(1);
+    const prompt = JSON.stringify(h.requests.at(-1).messages);
+    assert.ok(prompt.includes('E1 go |  | [Plan]\\ngo\\n\\n[Mood]\\ncalm | BRIEF | (no step outputs yet)'), prompt);
+});
+
+test('refinement macros prefer the active swipe record and fall back to placeholders', async () => {
+    const h = await harness({ steps: [step('Plan', 'P')], refinementSteps: [step('Edit', 'X {{expansion:Plan}} {{expansions}} {{compact_brief}}.')] },
+        async () => ({ content: '<audit>PASS</audit>' }));
+    const rec = text => ({ stepOutputs: { Plan: text }, compactBrief: '' });
+    h.savedChat.push({ name: 'Alice', mes: 'B', swipes: ['A', 'B'], swipe_id: 1, extra: { smarttavern_expansion: rec('shared') },
+        swipe_info: [{ extra: { smarttavern_expansion: rec('first') } }, { extra: { smarttavern_expansion: rec('second') } }] });
+    h.pipeline.markFreshGeneration();
+    await h.pipeline.runRefinementPipeline(1);
+    assert.ok(JSON.stringify(h.requests.at(-1).messages).includes('X second [Plan]\\nsecond .'));
+    h.savedChat.push({ name: 'Alice', mes: 'Bare' });
+    h.pipeline.markFreshGeneration();
+    await h.pipeline.runRefinementPipeline(2);
+    assert.ok(JSON.stringify(h.requests.at(-1).messages).includes('X  (no expansion outputs for this reply) .'));
+});
+
+test('expansion macros stay untouched in expansion prompts', async () => {
+    const h = await harness({ steps: [step('Plan', 'P')] });
+    const resolve = h.pipeline.makeMacroResolver({ char: h.context.characters[0], profile: null, chat: [], stepOutputs: {}, settings: h.state.getSettings() });
+    for (const macro of ['expansion:Plan', 'expansions', 'compact_brief']) assert.equal(resolve(macro), null);
+    const refine = h.pipeline.makeMacroResolver({ char: h.context.characters[0], profile: null, chat: [], stepOutputs: {}, settings: h.state.getSettings(), expansion: {} });
+    assert.equal(refine('expansion:Plan'), '');
+    assert.equal(refine('compact_brief'), '');
+});
+
+test('a real generation records its outputs and attaches them to the landed reply', async () => {
+    const h = await harness({ steps: [step('Plan', 'P'), { ...step('Off', 'O'), enabled: false }], refinementEnabled: false });
+    await h.pipeline.runPipeline({ chat: [...h.savedChat], inject: true });
+    h.savedChat.push({ name: 'Alice', mes: 'Reply', swipes: ['Reply'], swipe_id: 0, swipe_info: [{}] });
+    assert.equal(await h.pipeline.attachPendingExpansion(1), true);
+    const record = h.savedChat[1].extra.smarttavern_expansion;
+    assert.deepEqual(Object.keys(record.stepOutputs), ['Plan']);
+    assert.equal(h.savedChat[1].swipe_info[0].extra.smarttavern_expansion.stepOutputs.Plan, 'GENERATED ASSESSMENT');
+    assert.equal(await h.pipeline.attachPendingExpansion(1), false);
+    await h.pipeline.runPipeline({ chat: [...h.savedChat], inject: true });
+    h.pipeline.discardPendingExpansion();
+    h.savedChat.push({ name: 'Alice', mes: 'Next' });
+    assert.equal(await h.pipeline.attachPendingExpansion(2), false);
+    assert.equal(h.savedChat[2].extra, undefined);
+});
+
+const revise = text => async () => ({ content: `<revised_reply>${text}</revised_reply>` });
+
+test('automatic refinement runs only auto passes and skips manual ones', async () => {
+    const h = await harness({ refinementSteps: [step('Auto', '{{draft}}'), { ...step('Hand', '{{draft}}'), trigger: 'manual' }] }, revise('Auto edit'), { veiled: true });
+    h.savedChat.push({ name: 'Alice', mes: 'Draft' });
+    h.pipeline.markFreshGeneration();
+    await h.pipeline.runRefinementPipeline(1);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.savedChat[1].mes, 'Auto edit');
+    assert.deepEqual(JSON.parse(JSON.stringify(h.pipeline.autoRefinementSteps(h.state.getSettings()).map(s => s.name))), ['Auto']);
+});
+
+test('manual run executes only the named pass on an older message without a fresh reply', async () => {
+    const h = await harness({ refinementSteps: [step('Auto', '{{draft}}'), { ...step('Hand', '{{draft}}'), trigger: 'manual' }] }, revise('Hand edit'));
+    h.savedChat.push({ name: 'Alice', mes: 'Old draft', extra: { smarttavernRefined: true } }, { is_user: true, name: 'User', mes: 'Later' }, { name: 'Alice', mes: 'Newest' });
+    assert.equal(h.pipeline.hasFreshReply(), false);
+    const result = await h.pipeline.runRefinementPipeline(1, { passes: ['hand'] });
+    assert.equal(h.requests.length, 1);
+    assert.equal(result.changed, 1);
+    assert.deepEqual(Object.keys(result.stepOutputs), ['Hand']);
+    assert.equal(h.savedChat[1].mes, 'Hand edit');
+    assert.equal(h.savedChat[3].mes, 'Newest');
+    assert.equal(await h.pipeline.runRefinementPipeline(1, { passes: ['Nope'] }), null);
+    assert.equal(h.requests.length, 1);
+});
+
+test('without auto passes nothing is veiled, armed or consumed by the interceptor and run', async () => {
+    const h = await harness({ refinementSteps: [{ ...step('Hand', '{{draft}}'), trigger: 'manual' }], refinementDisplay: 'veiled', expansionEnabled: false }, revise('X'), { veiled: true });
+    assert.equal(h.pipeline.hasAutoRefinementPasses(h.state.getSettings()), false);
+    await h.pipeline.smarttavernInterceptor(h.savedChat, 10000, () => {}, 'normal');
+    assert.equal(h.context.preVeilArmed ?? 0, 0);
+    h.savedChat.push({ name: 'Alice', mes: 'Draft' });
+    assert.equal(await h.pipeline.runRefinementPipeline(1), null);
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.context.veilApplied ?? 0, 0);
+    assert.deepEqual(h.pipeline.manualRefinementPassNames(h.state.getSettings()), ['Hand']);
 });

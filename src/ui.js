@@ -15,12 +15,14 @@ import { consultOracleManual } from './rulings.js';
 import { showContentPopup, appendSection } from './panel.js';
 import { initProgress } from './progress.js';
 import { showSceneState, runTrackCommand } from './scene-ui.js';
+import { initRefineButton, runRefineCommand } from './refine-ui.js';
 
 export function initUI() {
     $('#extensions_settings2').append(buildDrawerHtml());
     wireDrawer();
     initPanel();
     initProgress();
+    initRefineButton();
     registerSlashCommands();
     registerDebugDump();
     refreshStatus();
@@ -177,6 +179,7 @@ function registerSlashCommands() {
         { name: 'smarttavern-memory', help: 'List the agent-owned lorebook entries of this chat', run: (_arg) => listAgentMemory() },
         { name: 'smarttavern-scene', help: 'Show the resolved scene state (established facts) of this chat', run: (_arg) => showSceneState() },
         { name: 'smarttavern-track', help: 'Run the scene tracker on the latest character reply now', run: (_arg) => runTrackCommand() },
+        { name: 'smarttavern-refine', help: 'Run refinement passes on the last character message now (optional pass name; default all enabled passes)', run: (arg) => runRefineCommand(arg) },
         { name: 'smarttavern-hud', help: 'Toggle the SmartTavern floating panel', run: (_arg) => togglePanel() },
     ];
 

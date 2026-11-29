@@ -34,7 +34,7 @@ async function progressHarness() {
     const module = new SourceTextModule(await readFile(new URL('../src/progress.js', import.meta.url), 'utf8'), { context: sandbox });
     await module.link(async specifier => {
         const source = specifier.includes('extensions') ? 'export const getContext = () => ({});'
-            : specifier.includes('state') ? 'export const getSettings = () => ({});'
+            : specifier.includes('state') ? 'export const getSettings = () => ({}); export const saveSettings = () => {};'
                 : 'export const chipsHtml = () => ""; export const setChipState = () => {};';
         return new SourceTextModule(source, { context: sandbox });
     });
@@ -78,4 +78,13 @@ test('ending a nested run keeps the chip visible while another run is active', a
     assert.equal(h.elements.get('root').hasClass('show'), true);
     h.api.activityEnd({ dismiss: true });
     assert.equal(h.elements.get('root').hasClass('show'), false);
+});
+
+test('auto-clear log: only idle top-level runs that ask for it clear the log', async () => {
+    const h = await progressHarness();
+    assert.equal(h.api.shouldClearLog({ autoClearLog: true }, 0, true), true);
+    assert.equal(h.api.shouldClearLog({}, 0, true), true);
+    assert.equal(h.api.shouldClearLog({ autoClearLog: false }, 0, true), false);
+    assert.equal(h.api.shouldClearLog({ autoClearLog: true }, 1, true), false); // run in progress
+    assert.equal(h.api.shouldClearLog({ autoClearLog: true }, 0, false), false); // background call
 });

@@ -171,3 +171,45 @@ test('buildBriefPrompt: keep instructions, profile and recent spotlights; none w
     assert.doesNotMatch(off, /keep|Character profile|Recently spotlighted/i);
     assert.doesNotMatch(buildBriefPrompt({ char: 'Alice' }).prompt, /Recently spotlighted/);
 });
+
+import {
+    buildExpansionRecord, pickExpansionRecord, expansionOutput, formatExpansionBlocks, attachExpansionRecord,
+    EXPANSION_KEY, EXPANSION_OUTPUT_CAP, NO_EXPANSIONS,
+} from '../src/brief-core.js';
+
+test('expansion record keeps enabled non-empty outputs, capped', () => {
+    const steps = [{ name: 'A' }, { name: 'B', enabled: false }, { name: 'C' }, { name: 'D' }];
+    const record = buildExpansionRecord({ stepsList: steps, stepOutputs: { A: ' one ', B: 'off', C: '', D: 'x'.repeat(9000) }, compactBrief: ' brief ', chatId: 'c1' });
+    assert.deepEqual(Object.keys(record.stepOutputs), ['A', 'D']);
+    assert.equal(record.stepOutputs.A, 'one');
+    assert.equal(record.stepOutputs.D.length, EXPANSION_OUTPUT_CAP);
+    assert.equal(record.compactBrief, 'brief');
+    assert.equal(buildExpansionRecord({ stepsList: steps, stepOutputs: {} }), null);
+    assert.equal(buildExpansionRecord({ stepsList: [], stepOutputs: {}, compactBrief: 'only' }).compactBrief, 'only');
+});
+
+test('expansion lookup is case-insensitive and blocks follow configured order', () => {
+    const record = { stepOutputs: { Zed: 'z', Alpha: 'a', Extra: 'e' }, compactBrief: '' };
+    assert.equal(expansionOutput(record, ' alpha '), 'a');
+    assert.equal(expansionOutput(record, 'nope'), '');
+    assert.equal(expansionOutput(null, 'alpha'), '');
+    assert.equal(formatExpansionBlocks(record, [{ name: 'Alpha' }, { name: 'Zed' }]), '[Alpha]\na\n\n[Zed]\nz\n\n[Extra]\ne');
+    assert.equal(formatExpansionBlocks(null, []), NO_EXPANSIONS);
+    assert.equal(formatExpansionBlocks({ stepOutputs: {} }, []), NO_EXPANSIONS);
+});
+
+test('pickExpansionRecord prefers the active swipe and attach writes both places', () => {
+    const rec = n => ({ stepOutputs: { A: n }, compactBrief: '' });
+    const message = { swipe_id: 1, extra: { [EXPANSION_KEY]: rec('shared') }, swipe_info: [{ extra: { [EXPANSION_KEY]: rec('s0') } }, { extra: {} }] };
+    assert.equal(pickExpansionRecord(message).stepOutputs.A, 'shared');
+    message.swipe_info[1].extra[EXPANSION_KEY] = rec('s1');
+    assert.equal(pickExpansionRecord(message).stepOutputs.A, 's1');
+    message.swipe_id = 0;
+    assert.equal(pickExpansionRecord(message).stepOutputs.A, 's0');
+    assert.equal(pickExpansionRecord({ extra: { [EXPANSION_KEY]: 'junk' } }), null);
+    const fresh = { swipe_id: 0, swipe_info: [{}] };
+    attachExpansionRecord(fresh, rec('n'));
+    assert.equal(fresh.extra[EXPANSION_KEY].stepOutputs.A, 'n');
+    assert.equal(fresh.swipe_info[0].extra[EXPANSION_KEY].stepOutputs.A, 'n');
+    assert.notEqual(fresh.extra[EXPANSION_KEY], fresh.swipe_info[0].extra[EXPANSION_KEY]);
+});

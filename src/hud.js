@@ -6,6 +6,7 @@ import { getSettings, charKey, resolveTargetChar, resolveMemberByMessageName, lo
 import { updateProfile } from './profiles.js';
 import { openPanel, promptForGuide } from './panel.js';
 import { openNarrationDialog } from './narration.js';
+import { pickMessageAndRefine } from './refine-ui.js';
 
 const LONG_PRESS_MS = 550;
 const LONG_PRESS_SLOP_PX = 10;
@@ -30,6 +31,7 @@ function floatingDisabled() {
 function applyFloatingMode() {
     $('#smarttavern_wand_button').toggle(!floatingDisabled());
     $('#smarttavern_scene_button').toggle(!floatingDisabled());
+    $('#smarttavern_refine_button').toggle(!floatingDisabled());
     hideMenu();
 }
 
@@ -53,6 +55,9 @@ function addWandButton() {
     const scene = $('<div id="smarttavern_scene_button" class="list-group-item flex-container flexGap5"><div class="fa-solid fa-feather extensionsMenuExtensionButton"></div><span>SmartTavern: Introduce scene…</span></div>');
     scene.on('click', () => openNarrationDialog());
     $menu.append(scene);
+    const refine = $('<div id="smarttavern_refine_button" class="list-group-item flex-container flexGap5"><div class="fa-solid fa-wand-magic-sparkles extensionsMenuExtensionButton"></div><span>SmartTavern: Refine a reply…</span></div>');
+    refine.on('click', () => { void pickMessageAndRefine(); });
+    $menu.append(refine);
 }
 
 // --------------------------------------------------------------------------------------------
