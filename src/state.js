@@ -1,8 +1,6 @@
 // SmartTavern — settings, per-chat profile store, character resolution and shared helpers.
 import { getContext } from '../../../../extensions.js';
-import { ACTIVATIONS, FIELD_INJECT_MODES, DEFAULT_PRIORITY } from './lean-core.js';
-import { briefWordLimit, briefKeepLimit, briefSpotlightLimit, BRIEF_MODES } from './brief-core.js';
-import { PERSPECTIVES, LENGTHS, CUSTOM_WORDS_MIN, CUSTOM_WORDS_MAX, CUSTOM_WORDS_DEFAULT } from './style-core.js';
+import { FIELD_INJECT_MODES } from './lean-core.js';
 
 export const MODULE_NAME = 'SmartTavern';
 export const LOG_PREFIX = '[SmartTavern]';
@@ -15,7 +13,7 @@ export const STORE_VERSION = 1;
 export const MAX_EXCERPT_MESSAGE_CHARS = 100000;
 
 // Per-field `inject` decides what the REPLY model sees (internal prompts always get the
-// full profile): 'always', 'relevant' (planner-listed or keyword-matched; see lean-core.js)
+// full profile): 'always', 'relevant' (keyword-matched; see lean-core.js)
 // or 'never'. Optional `keywords` feed the 'relevant' mode.
 export const DEFAULT_FIELDS = Object.freeze([
     { name: 'Brief Summary', description: 'One short paragraph distilling who the character is right now.', inject: 'always' },
@@ -27,111 +25,6 @@ export const DEFAULT_FIELDS = Object.freeze([
     { name: 'Values', description: 'Political, ethical, moral and religious values and convictions.', stable: true, inject: 'relevant' },
 ]);
 
-export const DEFAULT_STEPS = Object.freeze([
-    {
-        name: 'Physical Condition',
-        enabled: true,
-        role: 'assistant',
-        profileId: '',
-        lookback: null,
-        reuseUnchanged: true,
-        prompt: [
-            'You are narrating the body of {{char}}.',
-            '',
-            'Character profile:',
-            '{{definitions}}',
-            '',
-            'Previous assessment:',
-            '{{previous}}',
-            '',
-            'Recent conversation:',
-            '{{chat}}',
-            '',
-            'Task: Describe {{char}}\'s immediate PHYSICAL state only — health, injuries, pain, exhaustion, arousal, breathing, posture and energy level. Be concrete and consistent with the profile and the recent events. Write in second person ("you"). 3–6 sentences. No preamble, no headings, no out-of-character commentary.',
-            'If nothing relevant changed since the previous assessment, output exactly UNCHANGED.',
-        ].join('\n'),
-    },
-    {
-        name: 'Mental Condition',
-        enabled: true,
-        role: 'assistant',
-        profileId: '',
-        lookback: null,
-        reuseUnchanged: true,
-        prompt: [
-            'You are narrating the mind of {{char}}.',
-            '',
-            'Character profile:',
-            '{{definitions}}',
-            '',
-            'Physical state (just assessed):',
-            '{{step:Physical Condition}}',
-            '',
-            'Previous assessment:',
-            '{{previous}}',
-            '',
-            'Recent conversation:',
-            '{{chat}}',
-            '',
-            'Task: Describe {{char}}\'s immediate MENTAL and EMOTIONAL state — mood, thoughts, desires and what they are fixated on right now. It must be consistent with the profile\'s Personality, Values, Fears and Aspirations, and with the physical state that was just assessed. Write in second person ("you"). 3–6 sentences. No preamble, no headings, no out-of-character commentary.',
-            'If nothing relevant changed since the previous assessment, output exactly UNCHANGED.',
-        ].join('\n'),
-    },
-]);
-
-// The previous default expansion prompts, kept verbatim so a saved step still carrying one
-// (exact match) upgrades to the reusable-assessment prompt below exactly once.
-export const LEGACY_EXPANSION_STEPS = Object.freeze([
-    {
-        name: 'Physical Condition',
-        enabled: true,
-        role: 'assistant',
-        profileId: '',
-        lookback: null,
-        prompt: [
-            'You are narrating the body of {{char}}.',
-            '',
-            'Character profile:',
-            '{{definitions}}',
-            '',
-            'Recent conversation:',
-            '{{chat}}',
-            '',
-            'Task: Describe {{char}}\'s immediate PHYSICAL state only — health, injuries, pain, exhaustion, arousal, breathing, posture and energy level. Be concrete and consistent with the profile and the recent events. Write in second person ("you"). 3–6 sentences. No preamble, no headings, no out-of-character commentary.',
-        ].join('\n'),
-    },
-    {
-        name: 'Mental Condition',
-        enabled: true,
-        role: 'assistant',
-        profileId: '',
-        lookback: null,
-        prompt: [
-            'You are narrating the mind of {{char}}.',
-            '',
-            'Character profile:',
-            '{{definitions}}',
-            '',
-            'Physical state (just assessed):',
-            '{{step:Physical Condition}}',
-            '',
-            'Recent conversation:',
-            '{{chat}}',
-            '',
-            'Task: Describe {{char}}\'s immediate MENTAL and EMOTIONAL state — mood, thoughts, desires and what they are fixated on right now. It must be consistent with the profile\'s Personality, Values, Fears and Aspirations, and with the physical state that was just assessed. Write in second person ("you"). 3–6 sentences. No preamble, no headings, no out-of-character commentary.',
-        ].join('\n'),
-    },
-]);
-
-// Preset for 'refinement' pipeline: each pass audits and surgically edits the fresh reply.
-// Per-step `lookback`: messages of chat history for {{chat}} in that step
-// (null = use the global `chatLookback`, 0 = no chat history).
-// Per-step `editMode`: 'surgical' (default preset) sends the draft as numbered
-// paragraphs and the model returns only changed chunks via <replace>, or whole
-// paragraph operations via <edit> / <delete> / <insert> — a pass
-// that touches 10% of the reply costs a fraction of a full rewrite's output
-// tokens, which makes refinement drastically faster. 'full' keeps the classic
-// whole-reply <revised_reply> contract.
 export const STEP_SAMPLING = Object.freeze({ temperature: 0.7, repetition_penalty: 1, presence_penalty: 0, frequency_penalty: 0 });
 
 export function normalizeStepSampling(value) {
@@ -264,7 +157,6 @@ export const LEGACY_REFINEMENT_STEPS = Object.freeze([
 
 // Valid values for per-step and tail `role` and the injection anchor.
 export const STEP_ROLES = Object.freeze(['user', 'system', 'assistant']);
-export const INJECT_ANCHORS = Object.freeze(['prompt-end', 'before-last-user', 'after-last-user', 'top-of-history', 'depth']);
 
 export const DEFAULT_STEP_MAX_TOKENS = 8192;
 export const DEFAULT_UPDATER_MAX_TOKENS = 8192;
@@ -280,110 +172,17 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // story string, {{description}} macro in custom prompts). The card itself is never
     // modified; without a stored profile the original description is kept.
     replaceDescription: true,
-    // Dual pipelines that run together: 'expansion' injects its step outputs into
-    // the reply prompt BEFORE generation; 'refinement' post-edits the fresh reply
-    // AFTER it. Each pipeline has its own step list and can be toggled off.
-    expansionEnabled: true,
+    // Refinement post-edits the fresh reply after SillyTavern drafted it.
     refinementEnabled: true,
     // 'veiled' blurs the fresh reply in chat until the final pass lands (spoiler-free);
     // 'off' keeps the classic behavior where every pass lands visibly in the message.
     refinementDisplay: 'veiled',
     veilAllowPeek: true,
     savePassesAsSwipes: true,
-    // Story Director: a manually triggered director that crafts a scenario (bible),
-    // compiles one concrete event per turn (beat) and injects it as the final tail
-    // section. The reply model never sees the bible — only the compiled directive.
-    storyEnabled: true,
-    // A built-in first refinement pass (Directive Enforcement) checks that every
-    // REQUIRED EVENT (story beat + agent musts + dice outcomes) is on the page and
-    // weaves the missing ones in. Formerly `storyEnforce` (migrated silently).
-    turnEnforce: true,
-    // Idle turns after delivery before the world escalates on its own (deterministic
-    // idle clock: rung advances every further storyIdleTurns turns).
-    storyIdleTurns: 3,
-    // Hard word cap of the compiled directive (ledger lines are shed first).
-    storyDirectiveMaxWords: 140,
-    // Connection Manager profile for the Director/architect calls.
-    storyProfileId: '',
     updateInterval: 12,
     chatLookback: 24,
     profileUpdateLookback: 24,
-    injectDepth: 1,
-    // 'prompt-end' relocates the budgeted reservation after assembly. Other
-    // anchors retain history placement for comparisons.
-    injectAnchor: 'prompt-end',
-    injectName: 'SmartTavern',
-    injectionHeader: [
-        '[Living profile of {{char}} — dynamically maintained; treat as authoritative over the static character card when they conflict]',
-        '{{definitions}}',
-        '',
-        '[Current state assessment — freshly computed; highly relevant to {{char}}\'s next reply:]',
-    ].join('\n'),
-    injectionFooter: '[End of SmartTavern state block]',
-    tailRole: 'assistant',
-    tailPrompt: [
-        '[Working assessments for {{char}}\'s upcoming reply]',
-        '',
-        'Living profile:',
-        '{{definitions}}',
-        '',
-        '{{steps}}',
-        '',
-        'Use these assessments to guide the upcoming reply: account for the current physical state, motivations, and relevant constraints. Treat assessments as working interpretations; the latest explicit conversation evidence takes precedence. Continue the scene as {{char}} in response to {{user}}. Keep these notes out of the visible reply; do not summarize or repeat them.',
-    ].join('\n'),
     profileUpdateProfileId: '',
-    // Planner adds temporary context tasks before expansion. Legacy retains the
-    // original tool loop and Turn Brief; its settings and per-chat data are preserved.
-    // GM thinks between turns: a background tool loop after each finalized character reply
-    // prepares the NEXT turn (brief, musts, branches, clocks, NPC agendas); send time only
-    // reads it. It is opt-in — it adds background calls — and never replaces stored data.
-    agentEngine: 'planner',                  // 'planner' | 'gm' | 'legacy'; other engines' data is retained
-    plannerTask: 'Add expansion prompts only for important context missing from the existing blocks. Prefer no additions when they already cover this turn.',
-    agentMode: 'always',                     // 'off' | 'always' | 'armed' (one-shot)
-    agentTask: 'Plan concrete events for the next reply. Check continuity, consult relevant lore, and use tools when they can change the scene.',
-    agentProfileId: '',                      // Connection Manager profile for the loop
-    innerVoiceProfileId: '',                 // consult_character calls ('' = agent profile)
-    expertProfileId: '',                      // consult_expert calls ('' = agent profile)
-    agentRulingsEnabled: true,                // character-ruling ledger (rulings.js)
-    rulingProfileId: '',                      // character-oracle calls ('' = agent profile)
-    agentConsultPerTurn: 2,                   // character_ruling calls per turn (0 disables)
-    agentRulingsMax: 60,                      // ledger cap per chat (pruned on create)
-    agentRulingsSurfaceMax: 2,                // rulings auto-surfaced into one brief
-    agentRulingReuseThreshold: 0.6,           // reuse an existing ruling at/above this score
-    agentRulingSurfaceThreshold: 0.34,        // surface a ruling into the brief at/above this score
-    agentMaxIterations: 3,
-    agentMaxToolCalls: 6,
-    agentTimeoutMs: 0,                       // 0 = unlimited; pauses while an ask_user popup is open
-    agentLookback: 8,                        // chat messages the agent sees
-    agentBriefMaxWords: 130,
-    agentAuxMaxTokens: 4000,
-    agentAskUser: true,
-    agentAskPerTurn: 1,
-    agentMemoryMode: 'auto',                 // 'auto' | 'confirm' | 'off'
-    agentMemoryWritesPerTurn: 3,             // shared by create/update/delete/npc-persist
-    agentExposeNativeTools: false,          // reserved for an optional native-tool bridge
-    gmProfileId: '',                         // GM tick connection profile ('' = agent profile)
-    gmFitProfileId: '',                      // send-time branch fit check ('' = GM, then agent profile)
-    gmTask: 'Look ahead from the last reply: decide what the world and the NPCs do next, advance clocks the story has earned, roll for risky off-screen events, and prepare a short brief with conditional branches for the player\'s likely next moves.',
-    gmTickMode: 'every',                     // 'every' | 'everyN' | 'armed' (after "Think next turn")
-    gmEveryN: 3,                             // everyN: tick on every Nth character reply (2..20, per chat)
-    gmWaitMs: 10000,                         // send time: wait this long for a running tick (0..60000)
-    gmToolTransport: 'tags',                 // 'tags' | 'native' | 'auto' (native function calling for the GM tick)
-    mcpEnabled: false,                       // GM may call MCP tools through the smarttavern-mcp server plugin
-    mcpCallsPerTurn: 3,                      // shared budget of MCP calls per GM tick (0..10)
-    mcpDisabledTools: [],                    // "server:tool" entries the user unticked
-    agentToolsEnabled: {
-        roll_dice: true,
-        consult_character: true,
-        consult_expert: true,
-        scene: true,
-        ask_user: true,
-        introduce_npc: true,
-        memory: true,
-        ruling: true,
-        clock: true,                         // GM engine only
-        npc_intent: true,                    // GM engine only
-    },
     // Output budgets for internal calls. Each call is additionally capped to the
     // connection's context window and to any output limit a provider reports.
     updaterMaxTokens: DEFAULT_UPDATER_MAX_TOKENS,
@@ -391,53 +190,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // When a pinned Connection Manager profile fails, retry the call on the active
     // connection. Every fallback is reported in the activity log and a toast.
     fallbackToActive: true,
-    // Shared scene state: facts anchored to saved chat messages (rewind-safe), written
-    // by the scene tracker (background call after each finalized character reply), the
-    // legacy agent and the user. Existing installs start with the tracker OFF (see the
-    // sceneVersion migration in normalizeSettings); new installs start with it on.
-    sceneTrackerEnabled: true,
-    sceneTrackerProfileId: '',               // Connection Manager profile ('' = active connection)
-    sceneTrackerEvery: 1,                    // run every N character replies (per chat)
-    sceneTrackerLookback: 4,                 // recent messages the tracker reads
-    sceneTrackerMaxTokens: 1024,
-    sceneMaxFacts: 40,                       // cap on the RESOLVED scene (least recently set unpinned keys evicted)
-    sceneInTail: 'off',                      // 'off' | 'on': add a [Scene state] section to the reply tail
-    // Life sim (needs): needs drain with IN-STORY time; a small classifier call after each reply
-    // reports what happened and for how long, fixed rules apply the numbers (needs-core.js).
-    needsEnabled: false,
-    needsProfileId: '',                      // Connection Manager profile ('' = the scene tracker's connection)
-    needsTemperature: 0.1,                   // classifier sampling temperature (0..1)
-    needsMaxTurnMinutes: 120,                // cap on in-story minutes one exchange may cover (5..720)
-    needsThreshold: 2,                       // lowest level (1..4) that reaches the reply model
-    needsStartTime: '08:00',                 // in-story time of day at "Day 1"
-    needsActors: 'both',                     // 'both' | 'user' | 'char'
-    needsDefinitions: [],                    // per-need overrides by id ({ id, enabled, ratePerHour, levels }); [] = defaults
-    needsCast: {},                           // per-card cast setup keyed by avatar file name (see needs-core.js resolveCast)
-    needsHud: true,                          // slim needs strip under the user's latest message
-    stepExecution: 'dependencies',
-    // Lean context. Expansion steps may be gated (`activation`: always | keywords |
-    // planner) by keywords found in the last `activationScanDepth` non-system messages;
-    // `tailMaxTokens` caps the prompt-end reply tail (0 = off; lowest-priority whole
-    // sections are dropped first). See lean-core.js.
+    // 'relevant' profile fields are matched against the last N non-system messages.
     activationScanDepth: 2,
-    tailMaxTokens: 0,
-    // Compact brief mode: instead of injecting the expansion outputs, scene, directive and
-    // GM brief separately and sending the whole chat, ONE distill call turns them (plus the
-    // recent chat) into a short tagged brief; the reply model gets the profile, the brief
-    // and only the last `briefKeepMessages` messages. New installs start in 'brief';
-    // existing installs keep 'standard' (contextModeVersion migration). See brief-core.js.
-    contextMode: 'brief',                    // 'standard' | 'brief'
-    briefMaxWords: 180,                      // hard word cap of the brief (60..600)
-    briefSpotlightWords: 60,                 // word budget of the "Keep in mind" profile spotlight (0 = off, 0..200)
-    briefKeepMessages: 6,                    // chat messages the reply model still sees (2..40)
-    briefProfileId: '',                      // Connection Manager profile ('' = the expansion steps' connection)
-    briefWhenEmpty: true,                    // distill from the recent chat even with no expansion inputs
-    // Reply style (style-core.js): perspective and size directive for the reply tail, the
-    // {{style}} macro and every refinement pass.
-    replyPerspective: 'off',                 // 'off' | 'first' | 'second' | 'third'
-    replyLength: 'off',                      // 'off' | 'short' | 'medium' | 'long' | 'custom'
-    replyLengthWords: 250,                   // custom target (30..2000); the range is about +-20%
-    // Internal LLM calls (pipeline steps, profile bootstrap/update) are retried when
+    // Internal LLM calls (refinement passes, profile bootstrap/update) are retried when
     // they fail, come back empty, or collapse into a repetition loop. `genRetries`
     // counts EXTRA attempts after the first; the delay grows linearly per attempt.
     genRetries: 2,
@@ -445,12 +200,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // Floating UI: the summoned panel, the avatar context menu and the wand-menu button.
     // `ui` stores the last open tab and the panel position (null = default, left-center).
     disableFloatingUI: false,
-    // Clear the activity log at the start of each expansion/refinement run (newest on top).
+    // Clear the activity log at the start of each refinement run (newest on top).
     autoClearLog: true,
     ui: { tab: 'profile', x: null, y: null },
     fields: clone(DEFAULT_FIELDS),
-    steps: clone(DEFAULT_STEPS),                 // expansion steps (pre-reply context)
-    refinementSteps: clone(DEFAULT_REFINEMENT_STEPS), // refinement passes (post-reply editing)
+    refinementSteps: clone(DEFAULT_REFINEMENT_STEPS),
 });
 
 function clone(value) {
@@ -485,80 +239,60 @@ export function deepMerge(target, source) {
 }
 
 /**
- * Repairs invalid roles/anchors/lookbacks, migrates the removed consolidation pass to
- * local prompt-tail assembly, and migrates the single pipelineMode + shared step list
- * into the two independent pipelines (expansion steps + refinement passes).
+ * Repairs invalid roles/lookbacks/edit modes and runs the one-time migrations that still
+ * matter for refinement and profiles. Keys of removed features (expansion steps, story,
+ * agent, GM, scene, life sim, brief, reply style) are left untouched in saved settings:
+ * they are simply ignored, so switching back to an older build loses nothing.
  */
-function normalizeSettings(settings, isNewInstall = false) {
+function normalizeSettings(settings) {
     let changed = false;
 
-    // v2: the mutually exclusive pipelineMode split into two independent pipelines.
-    // The old shared step list always belonged to the active mode, so it migrates
-    // into the matching list; the other list gets its own defaults back. The old
-    // `pipelineMode` key marks a pre-v2 config (deepMerge has already filled the
-    // new lists with defaults, so its presence is the upgrade signal).
+    // v2: the mutually exclusive pipelineMode split into two pipelines. A pre-v2 config
+    // in refinement mode kept its passes in the shared `steps` list: move them over.
     if (settings.pipelinesVersion !== 2) {
-        if (settings.pipelineMode !== undefined) {
-            if (settings.pipelineMode !== 'expansion') {
-                // The old list held refinement passes: move them to their own list and
-                // give expansion its default preset back.
-                if (Array.isArray(settings.steps) && settings.steps.length) settings.refinementSteps = settings.steps;
-                settings.steps = clone(DEFAULT_STEPS);
-            }
+        if (settings.pipelineMode !== undefined && settings.pipelineMode !== 'expansion'
+            && Array.isArray(settings.steps) && settings.steps.length) {
+            settings.refinementSteps = settings.steps;
         }
         if (!Array.isArray(settings.refinementSteps)) settings.refinementSteps = clone(DEFAULT_REFINEMENT_STEPS);
-        if (!Array.isArray(settings.steps)) settings.steps = clone(DEFAULT_STEPS);
         settings.refinementEnabled = settings.refinementEnabled !== false;
-        settings.expansionEnabled = settings.expansionEnabled !== false;
         delete settings.pipelineMode;
         settings.pipelinesVersion = 2;
+        changed = true;
+    }
+    if (!Array.isArray(settings.refinementSteps)) {
+        settings.refinementSteps = clone(DEFAULT_REFINEMENT_STEPS);
         changed = true;
     }
     if (settings.refinementDisplay !== 'veiled' && settings.refinementDisplay !== 'off') {
         settings.refinementDisplay = 'veiled';
         changed = true;
     }
-    if (typeof settings.veilAllowPeek !== 'boolean') {
-        settings.veilAllowPeek = true;
-        changed = true;
-    }
-    if (typeof settings.replaceDescription !== 'boolean') {
-        settings.replaceDescription = true;
-        changed = true;
-    }
-    // Roles formerly selected the role of the generation instructions. They now
-    // describe generated output in the reply prompt. Start existing configs as assistant.
-    if (settings.outputRolesVersion !== 1) {
-        for (const list of [settings.steps, settings.refinementSteps]) {
-            for (const step of (Array.isArray(list) ? list : [])) {
-                if (isPlainObject(step)) step.role = 'assistant';
-            }
+    for (const key of ['veilAllowPeek', 'replaceDescription', 'refinementEnabled', 'fallbackToActive']) {
+        if (typeof settings[key] !== 'boolean') {
+            settings[key] = DEFAULT_SETTINGS[key];
+            changed = true;
         }
-        settings.outputRolesVersion = 1;
-        changed = true;
     }
     // v2 contract: refinement passes move from whole-reply rewrites to surgical
     // paragraph edits. Saved passes still carrying a legacy default prompt (exact
     // match) upgrade to the new surgical prompt automatically; anything custom
     // keeps its prompt and stays on the classic full-rewrite contract.
     if (settings.refinementContractVersion !== 2) {
-        if (Array.isArray(settings.refinementSteps)) {
-            for (const step of settings.refinementSteps) {
-                if (!isPlainObject(step)) continue;
-                const legacy = LEGACY_REFINEMENT_STEPS.find(s => s.name === step.name && s.prompt === step.prompt);
-                const preset = legacy && DEFAULT_REFINEMENT_STEPS.find(s => s.name === legacy.name);
-                if (preset) {
-                    step.prompt = preset.prompt;
-                    step.editMode = 'surgical';
-                    changed = true;
-                }
+        for (const step of settings.refinementSteps) {
+            if (!isPlainObject(step)) continue;
+            const legacy = LEGACY_REFINEMENT_STEPS.find(s => s.name === step.name && s.prompt === step.prompt);
+            const preset = legacy && DEFAULT_REFINEMENT_STEPS.find(s => s.name === legacy.name);
+            if (preset) {
+                step.prompt = preset.prompt;
+                step.editMode = 'surgical';
             }
         }
         settings.refinementContractVersion = 2;
         changed = true;
     }
     if (settings.refinementTextEditsVersion !== 1) {
-        for (const step of (Array.isArray(settings.refinementSteps) ? settings.refinementSteps : [])) {
+        for (const step of settings.refinementSteps) {
             if (!isPlainObject(step) || step.editMode !== 'surgical') continue;
             const index = LEGACY_SURGICAL_REFINEMENT_STEPS.findIndex(preset => preset.name === step.name && preset.prompt === step.prompt);
             if (index >= 0) step.prompt = DEFAULT_REFINEMENT_STEPS[index].prompt;
@@ -566,28 +300,20 @@ function normalizeSettings(settings, isNewInstall = false) {
         settings.refinementTextEditsVersion = 1;
         changed = true;
     }
-    const normalizeStepList = (steps) => {
-        for (const step of (Array.isArray(steps) ? steps : [])) {
-            if (!isPlainObject(step)) continue;
-            if (!STEP_ROLES.includes(step.role)) {
-                step.role = 'assistant';
-                changed = true;
-            }
-            const lookback = typeof step.lookback === 'number' && Number.isFinite(step.lookback)
-                ? Math.max(0, Math.round(step.lookback))
-                : null;
-            if (step.lookback !== lookback) {
-                step.lookback = lookback;
-                changed = true;
-            }
-        }
-    };
-    normalizeStepList(settings.steps);
-    normalizeStepList(settings.refinementSteps);
-    // Refinement passes carry an edit mode ('surgical' paragraph patches or the
-    // classic 'full' rewrite). Expansion steps never get the field.
-    for (const step of (Array.isArray(settings.refinementSteps) ? settings.refinementSteps : [])) {
+    for (const step of settings.refinementSteps) {
         if (!isPlainObject(step)) continue;
+        if (!STEP_ROLES.includes(step.role)) {
+            step.role = 'assistant';
+            changed = true;
+        }
+        const lookback = typeof step.lookback === 'number' && Number.isFinite(step.lookback)
+            ? Math.max(0, Math.round(step.lookback))
+            : null;
+        if (step.lookback !== lookback) {
+            step.lookback = lookback;
+            changed = true;
+        }
+        // Edit mode: 'surgical' paragraph patches or the classic 'full' rewrite.
         const editMode = step.editMode === 'surgical' ? 'surgical' : 'full';
         if (step.editMode !== editMode) {
             step.editMode = editMode;
@@ -600,23 +326,6 @@ function normalizeSettings(settings, isNewInstall = false) {
             changed = true;
         }
     }
-    if (!INJECT_ANCHORS.includes(settings.injectAnchor)) {
-        settings.injectAnchor = 'prompt-end';
-        changed = true;
-    }
-    if (Object.hasOwn(settings, 'finalStep')) {
-        delete settings.finalStep;
-        changed = true;
-    }
-    if (settings.promptTailVersion !== 1) {
-        settings.injectAnchor = 'prompt-end';
-        settings.promptTailVersion = 1;
-        changed = true;
-    }
-    if (!STEP_ROLES.includes(settings.tailRole)) {
-        settings.tailRole = 'assistant';
-        changed = true;
-    }
     const genRetries = clampInt(settings.genRetries, 0, 5, 2);
     if (settings.genRetries !== genRetries) {
         settings.genRetries = genRetries;
@@ -625,175 +334,6 @@ function normalizeSettings(settings, isNewInstall = false) {
     const genRetryDelayMs = clampInt(settings.genRetryDelayMs, 0, 30000, 500);
     if (settings.genRetryDelayMs !== genRetryDelayMs) {
         settings.genRetryDelayMs = genRetryDelayMs;
-        changed = true;
-    }
-    if (typeof settings.storyEnabled !== 'boolean') {
-        settings.storyEnabled = true;
-        changed = true;
-    }
-    // v-agent: `storyEnforce` was renamed to `turnEnforce` (the enforcement pass now
-    // also covers agent musts and dice outcomes). A persisted old key always wins —
-    // its presence marks a pre-rename config, and deepMerge has already filled the
-    // new key with the default.
-    if (Object.hasOwn(settings, 'storyEnforce')) {
-        if (typeof settings.storyEnforce === 'boolean') settings.turnEnforce = settings.storyEnforce;
-        delete settings.storyEnforce;
-        changed = true;
-    }
-    if (typeof settings.turnEnforce !== 'boolean') {
-        settings.turnEnforce = true;
-        changed = true;
-    }
-    const storyIdleTurns = clampInt(settings.storyIdleTurns, 1, 20, 3);
-    if (settings.storyIdleTurns !== storyIdleTurns) {
-        settings.storyIdleTurns = storyIdleTurns;
-        changed = true;
-    }
-    const storyDirectiveMaxWords = clampInt(settings.storyDirectiveMaxWords, 60, 400, 140);
-    if (settings.storyDirectiveMaxWords !== storyDirectiveMaxWords) {
-        settings.storyDirectiveMaxWords = storyDirectiveMaxWords;
-        changed = true;
-    }
-    if (typeof settings.storyProfileId !== 'string') {
-        settings.storyProfileId = '';
-        changed = true;
-    }
-    // ------------------------------------------------------------------
-    // Thinking Agent
-    // ------------------------------------------------------------------
-    if (!['planner', 'gm', 'legacy'].includes(settings.agentEngine)) {
-        settings.agentEngine = 'planner';
-        changed = true;
-    }
-    if (typeof settings.plannerTask !== 'string') {
-        settings.plannerTask = DEFAULT_SETTINGS.plannerTask;
-        changed = true;
-    }
-    if (typeof settings.agentTask !== 'string') {
-        settings.agentTask = DEFAULT_SETTINGS.agentTask;
-        changed = true;
-    }
-    if (!['off', 'always', 'armed'].includes(settings.agentMode)) {
-        settings.agentMode = 'always';
-        changed = true;
-    }
-    for (const key of ['agentProfileId', 'innerVoiceProfileId', 'expertProfileId', 'rulingProfileId']) {
-        if (typeof settings[key] !== 'string') {
-            settings[key] = '';
-            changed = true;
-        }
-    }
-    for (const [key, min, max, fallback] of [
-        ['agentMaxIterations', 1, 8, 3],
-        ['agentMaxToolCalls', 1, 24, 6],
-        ['agentTimeoutMs', 0, 600000, 0],
-        ['agentLookback', 0, 100, 8],
-        ['agentBriefMaxWords', 40, 400, 130],
-        ['agentAuxMaxTokens', 1, 100000, 4000],
-        ['agentAskPerTurn', 0, 3, 1],
-        ['agentMemoryWritesPerTurn', 0, 10, 3],
-        ['agentConsultPerTurn', 0, 4, 2],
-        ['agentRulingsMax', 5, 300, 60],
-        ['agentRulingsSurfaceMax', 0, 4, 2],
-    ]) {
-        const normalized = clampInt(settings[key], min, max, fallback);
-        if (settings[key] !== normalized) {
-            settings[key] = normalized;
-            changed = true;
-        }
-    }
-    // Ruling thresholds are floats — clampInt would round them away.
-    for (const [key, min, max, fallback] of [
-        ['agentRulingReuseThreshold', 0.3, 0.95, 0.6],
-        ['agentRulingSurfaceThreshold', 0.3, 0.95, 0.34],
-    ]) {
-        const num = Number(settings[key]);
-        const normalized = Number.isFinite(num) ? Math.min(max, Math.max(min, num)) : fallback;
-        if (settings[key] !== normalized) {
-            settings[key] = normalized;
-            changed = true;
-        }
-    }
-    if (typeof settings.agentRulingsEnabled !== 'boolean') {
-        settings.agentRulingsEnabled = true;
-        changed = true;
-    }
-    if (typeof settings.agentAskUser !== 'boolean') {
-        settings.agentAskUser = true;
-        changed = true;
-    }
-    if (typeof settings.agentExposeNativeTools !== 'boolean') settings.agentExposeNativeTools = false;
-    if (!['auto', 'confirm', 'off'].includes(settings.agentMemoryMode)) {
-        settings.agentMemoryMode = 'auto';
-        changed = true;
-    }
-    if (!isPlainObject(settings.agentToolsEnabled)) settings.agentToolsEnabled = {};
-    for (const tool of ['roll_dice', 'consult_character', 'consult_expert', 'scene', 'ask_user', 'introduce_npc', 'memory', 'ruling', 'clock', 'npc_intent']) {
-        if (typeof settings.agentToolsEnabled[tool] !== 'boolean') {
-            settings.agentToolsEnabled[tool] = true;
-            changed = true;
-        }
-    }
-    // GM engine. deepMerge has just filled the new keys; an existing install keeps its
-    // engine (planner or legacy) — the GM is opt-in because every tick is an extra
-    // background call. Later releases can gate their GM defaults on gmVersion.
-    if (settings.gmVersion !== 1) {
-        settings.gmVersion = 1;
-        changed = true;
-    }
-    for (const key of ['gmProfileId', 'gmFitProfileId']) {
-        if (typeof settings[key] !== 'string') {
-            settings[key] = '';
-            changed = true;
-        }
-    }
-    if (typeof settings.gmTask !== 'string') {
-        settings.gmTask = DEFAULT_SETTINGS.gmTask;
-        changed = true;
-    }
-    if (!['every', 'everyN', 'armed'].includes(settings.gmTickMode)) {
-        settings.gmTickMode = 'every';
-        changed = true;
-    }
-    for (const [key, min, max, fallback] of [['gmEveryN', 2, 20, 3], ['gmWaitMs', 0, 60000, 10000]]) {
-        const normalized = clampInt(settings[key], min, max, fallback);
-        if (settings[key] !== normalized) {
-            settings[key] = normalized;
-            changed = true;
-        }
-    }
-    // Native tool calling + MCP bridge (both opt-in; defaults keep the tag transport, MCP off).
-    if (settings.toolTransportVersion !== 1) {
-        settings.toolTransportVersion = 1;
-        changed = true;
-    }
-    if (!['tags', 'native', 'auto'].includes(settings.gmToolTransport)) {
-        settings.gmToolTransport = 'tags';
-        changed = true;
-    }
-    if (typeof settings.mcpEnabled !== 'boolean') {
-        settings.mcpEnabled = false;
-        changed = true;
-    }
-    const mcpCalls = clampInt(settings.mcpCallsPerTurn, 0, 10, 3);
-    if (settings.mcpCallsPerTurn !== mcpCalls) {
-        settings.mcpCallsPerTurn = mcpCalls;
-        changed = true;
-    }
-    if (!Array.isArray(settings.mcpDisabledTools) || settings.mcpDisabledTools.some(item => typeof item !== 'string')) {
-        settings.mcpDisabledTools = Array.isArray(settings.mcpDisabledTools) ? settings.mcpDisabledTools.filter(item => typeof item === 'string') : [];
-        changed = true;
-    }
-    // Replace the old default deadline once; preserve custom deadlines and future edits.
-    if (settings.agentTimeoutVersion !== 1) {
-        if (settings.agentTimeoutMs === 90000) settings.agentTimeoutMs = 0;
-        settings.agentTimeoutVersion = 1;
-        changed = true;
-    }
-    // Raise persisted token caps (formerly 5000) so long outputs — revised replies,
-    // expansion step payloads — are no longer cropped mid-generation.
-    if (settings.tokenCapsVersion !== 1) {
-        settings.tokenCapsVersion = 1;
         changed = true;
     }
     // v2: the forced 100000-token budget exceeded most providers' output limits and
@@ -811,10 +351,6 @@ function normalizeSettings(settings, isNewInstall = false) {
             changed = true;
         }
     }
-    if (typeof settings.fallbackToActive !== 'boolean') {
-        settings.fallbackToActive = true;
-        changed = true;
-    }
     // Schema fields carry a `stable` flag: the updater keeps stable fields essentially
     // unchanged. Formerly hard-coded by name; migrate those names once.
     if (settings.stableFieldsVersion !== 1) {
@@ -825,37 +361,10 @@ function normalizeSettings(settings, isNewInstall = false) {
         settings.stableFieldsVersion = 1;
         changed = true;
     }
-    // Lean context. Existing configs keep their old behaviour: every field is injected
-    // 'always', every block 'always' active, nothing reused, no tail budget.
     const scanDepth = clampInt(settings.activationScanDepth, 1, 20, DEFAULT_SETTINGS.activationScanDepth);
     if (settings.activationScanDepth !== scanDepth) {
         settings.activationScanDepth = scanDepth;
         changed = true;
-    }
-    const tailMaxTokens = clampInt(settings.tailMaxTokens, 0, 32000, 0);
-    if (settings.tailMaxTokens !== tailMaxTokens) {
-        settings.tailMaxTokens = tailMaxTokens;
-        changed = true;
-    }
-    for (const step of (Array.isArray(settings.steps) ? settings.steps : [])) {
-        if (!isPlainObject(step)) continue;
-        if (!ACTIVATIONS.includes(step.activation)) {
-            step.activation = 'always';
-            changed = true;
-        }
-        if (typeof step.keywords !== 'string') {
-            step.keywords = '';
-            changed = true;
-        }
-        if (typeof step.reuseUnchanged !== 'boolean') {
-            step.reuseUnchanged = false;
-            changed = true;
-        }
-        const priority = clampInt(step.priority, 0, 100, DEFAULT_PRIORITY);
-        if (step.priority !== priority) {
-            step.priority = priority;
-            changed = true;
-        }
     }
     for (const field of (Array.isArray(settings.fields) ? settings.fields : [])) {
         if (!isPlainObject(field)) continue;
@@ -868,142 +377,15 @@ function normalizeSettings(settings, isNewInstall = false) {
             changed = true;
         }
     }
-    // Saved Physical / Mental Condition steps still carrying the exact old default prompt
-    // move to the reusable-assessment prompt; custom prompts are never touched.
-    if (settings.leanContextVersion !== 1) {
-        for (const step of (Array.isArray(settings.steps) ? settings.steps : [])) {
-            if (!isPlainObject(step)) continue;
-            if (!LEGACY_EXPANSION_STEPS.some(preset => preset.name === step.name && preset.prompt === step.prompt)) continue;
-            step.prompt = DEFAULT_STEPS.find(preset => preset.name === step.name).prompt;
-            step.reuseUnchanged = true;
-        }
-        settings.leanContextVersion = 1;
-        changed = true;
-    }
-    // Shared scene state. deepMerge has just filled the new keys with their defaults, so
-    // an EXISTING install (settings were already saved before this version) is switched
-    // back to tracker-off once: the tracker is an extra background LLM call after every
-    // reply, and an upgrade must never start costing money silently. New installs keep
-    // the default (on); users of existing setups opt in from Settings → Scene state.
-    if (settings.sceneVersion !== 1) {
-        if (!isNewInstall) settings.sceneTrackerEnabled = false;
-        settings.sceneVersion = 1;
-        changed = true;
-    }
-    if (typeof settings.sceneTrackerEnabled !== 'boolean') {
-        settings.sceneTrackerEnabled = DEFAULT_SETTINGS.sceneTrackerEnabled;
-        changed = true;
-    }
-    if (typeof settings.sceneTrackerProfileId !== 'string') {
-        settings.sceneTrackerProfileId = '';
-        changed = true;
-    }
-    for (const [key, min, max] of [['sceneTrackerEvery', 1, 20], ['sceneTrackerLookback', 1, 20], ['sceneTrackerMaxTokens', 128, 32000], ['sceneMaxFacts', 10, 200]]) {
-        const value = clampInt(settings[key], min, max, DEFAULT_SETTINGS[key]);
-        if (settings[key] !== value) {
-            settings[key] = value;
-            changed = true;
-        }
-    }
-    if (settings.sceneInTail !== 'on' && settings.sceneInTail !== 'off') {
-        settings.sceneInTail = 'off';
-        changed = true;
-    }
-    // Life sim settings.
-    if (typeof settings.needsEnabled !== 'boolean') {
-        settings.needsEnabled = false;
-        changed = true;
-    }
-    if (typeof settings.needsProfileId !== 'string') {
-        settings.needsProfileId = '';
-        changed = true;
-    }
-    {
-        const temperature = Number(settings.needsTemperature);
-        const value = Number.isFinite(temperature) ? Math.min(1, Math.max(0, temperature)) : DEFAULT_SETTINGS.needsTemperature;
-        if (settings.needsTemperature !== value) {
-            settings.needsTemperature = value;
-            changed = true;
-        }
-    }
-    for (const [key, min, max] of [['needsMaxTurnMinutes', 5, 720], ['needsThreshold', 1, 4]]) {
-        const value = clampInt(settings[key], min, max, DEFAULT_SETTINGS[key]);
-        if (settings[key] !== value) {
-            settings[key] = value;
-            changed = true;
-        }
-    }
-    if (typeof settings.needsStartTime !== 'string' || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(settings.needsStartTime.trim())) {
-        settings.needsStartTime = DEFAULT_SETTINGS.needsStartTime;
-        changed = true;
-    }
-    if (!['both', 'user', 'char'].includes(settings.needsActors)) {
-        settings.needsActors = 'both';
-        changed = true;
-    }
-    if (!Array.isArray(settings.needsDefinitions)) {
-        settings.needsDefinitions = [];
-        changed = true;
-    }
-    if (!isPlainObject(settings.needsCast)) {
-        settings.needsCast = {};
-        changed = true;
-    }
-    if (typeof settings.needsHud !== 'boolean') {
-        settings.needsHud = true;
-        changed = true;
-    }
-    // Compact brief mode is the default for new installs only; configs that existed before it
-    // keep the standard expansion injection until the user opts in.
-    if (settings.contextModeVersion !== 1) {
-        if (!isNewInstall) settings.contextMode = 'standard';
-        settings.contextModeVersion = 1;
-        changed = true;
-    }
-    if (!BRIEF_MODES.includes(settings.contextMode)) {
-        settings.contextMode = 'standard';
-        changed = true;
-    }
-    for (const [key, normalize] of [['briefMaxWords', briefWordLimit], ['briefKeepMessages', briefKeepLimit], ['briefSpotlightWords', briefSpotlightLimit]]) {
-        const value = normalize(settings[key]);
-        if (settings[key] !== value) {
-            settings[key] = value;
-            changed = true;
-        }
-    }
-    if (typeof settings.briefProfileId !== 'string') {
-        settings.briefProfileId = '';
-        changed = true;
-    }
-    if (typeof settings.briefWhenEmpty !== 'boolean') {
-        settings.briefWhenEmpty = true;
-        changed = true;
-    }
-    if (!PERSPECTIVES.includes(settings.replyPerspective)) {
-        settings.replyPerspective = 'off';
-        changed = true;
-    }
-    if (!LENGTHS.includes(settings.replyLength)) {
-        settings.replyLength = 'off';
-        changed = true;
-    }
-    const replyWords = clampInt(settings.replyLengthWords, CUSTOM_WORDS_MIN, CUSTOM_WORDS_MAX, CUSTOM_WORDS_DEFAULT);
-    if (settings.replyLengthWords !== replyWords) {
-        settings.replyLengthWords = replyWords;
-        changed = true;
-    }
     if (changed) saveSettings();
 }
 
 export function loadSettings() {
     const context = getContext();
-    // No saved settings object yet = a fresh install (drives the sceneVersion migration).
-    const isNewInstall = !isPlainObject(context.extensionSettings[SETTINGS_KEY])
-        || Object.keys(context.extensionSettings[SETTINGS_KEY]).length === 0;
     const settings = isPlainObject(context.extensionSettings[SETTINGS_KEY]) ? context.extensionSettings[SETTINGS_KEY] : {};
     context.extensionSettings[SETTINGS_KEY] = settings;
     deepMerge(settings, DEFAULT_SETTINGS);
-    normalizeSettings(settings, isNewInstall);
+    normalizeSettings(settings);
     return settings;
 }
 
@@ -1087,38 +469,6 @@ export function clearAllProfiles() {
 
 export function allStoredProfiles() {
     return Object.entries(getChatStore().profiles);
-}
-
-// --------------------------------------------------------------------------------------------
-// Story Director store (chat metadata). The whole feature is inert without one.
-// Shape: { v:1, bible, chapterIndex, beat, ledger:[], turnsSinceDelivery, seed, createdAt }
-// --------------------------------------------------------------------------------------------
-
-export function getStory() {
-    return getChatStore().story ?? null;
-}
-
-export function setStory(story) {
-    getChatStore().story = story;
-    saveChatStore();
-    return story;
-}
-
-/** Mutates the stored story in place through `mutator`, then persists it. */
-export function updateStory(mutator) {
-    const story = getStory();
-    if (!story) return null;
-    mutator(story);
-    setStory(story);
-    return story;
-}
-
-export function clearStory() {
-    const store = getChatStore();
-    const existed = Object.hasOwn(store, 'story');
-    delete store.story;
-    if (existed) saveChatStore();
-    return existed;
 }
 
 // --------------------------------------------------------------------------------------------

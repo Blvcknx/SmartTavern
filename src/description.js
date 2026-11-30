@@ -1,8 +1,7 @@
 // SmartTavern — living description override: swaps the character card's description text
 // for the stored living profile inside the assembled generation prompt. The card itself
 // is never modified — the swap happens only on the per-generation prompt copy (the chat
-// completion messages / the text completion combined prompt), the same principle the
-// prompt tail uses.
+// completion messages / the text completion combined prompt).
 //
 // The description reaches the prompt through several channels: the Prompt Manager's
 // "Char Description" entry (chat completion marker prompt), the instruct Context
@@ -24,34 +23,15 @@ import { selectReplyFields, scanText } from './lean-core.js';
 // and corrupt it — tiny descriptions are left as the card wrote them.
 const MIN_NEEDLE_CHARS = 12;
 
-// Names of the schema fields the reply model sees for the CURRENT generation (lean
-// context, per-field `inject` modes). runPipeline sets it before the prompt is assembled
-// and it is cleared when the generation ends, is stopped or the chat changes — a dry run
-// never sets it. Without a value the selection falls back to the keyword rules alone.
-let replyFieldNames = null;
-
-export function setReplyFields(fields) {
-    replyFieldNames = Array.isArray(fields) ? fields.map(field => String(field?.name ?? '')) : null;
-}
-
-export function clearReplyFields() {
-    replyFieldNames = null;
-}
-
-/** The schema fields the reply model sees right now (the full schema when every field is 'always'). */
+/** The schema fields the reply model sees right now (per-field `inject` modes and keywords). */
 export function replyFields(settings = getSettings()) {
     const fields = Array.isArray(settings.fields) ? settings.fields : [];
-    if (replyFieldNames) return fields.filter(field => replyFieldNames.includes(String(field?.name ?? '')));
     return selectReplyFields(fields, { recentText: scanText(getContext().chat, settings.activationScanDepth) });
 }
 
 export function initDescriptionOverride() {
     const context = getContext();
     const events = context.event_types ?? context.eventTypes;
-    const reset = () => { if (!isInternalGeneration()) clearReplyFields(); };
-    context.eventSource.on(events.GENERATION_ENDED, reset);
-    context.eventSource.on(events.GENERATION_STOPPED, reset);
-    context.eventSource.on(events.CHAT_CHANGED, clearReplyFields);
     const onLast = context.eventSource.makeLast?.bind(context.eventSource)
         ?? context.eventSource.on.bind(context.eventSource);
     onLast(events.CHAT_COMPLETION_PROMPT_READY, onChatCompletionPrompt);
@@ -126,16 +106,6 @@ function applyTargets(text, targets) {
         if (out.includes(target.needle)) out = out.split(target.needle).join(target.text);
     }
     return out;
-}
-
-/**
- * The unique serialized profile texts the override inserts into the prompt. The reply
- * tail uses this to avoid sending the same profile a second time.
- * @returns {string[]}
- */
-export function livingProfileTexts() {
-    if (!overrideActive(null)) return [];
-    return [...new Set(replacementTargets().map(target => target.text))];
 }
 
 /**
