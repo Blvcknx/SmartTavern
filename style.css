@@ -42,11 +42,6 @@
     margin-bottom: 6px;
 }
 
-#smarttavern_settings .smarttavern_textarea {
-    width: 100%;
-    resize: vertical;
-}
-
 #smarttavern_settings hr {
     margin: 10px 0;
     opacity: 0.5;
@@ -119,43 +114,6 @@
     align-items: center;
     gap: 2px;
     margin: 4px 0;
-}
-
-/* Keep workflow navigation available even when a long step list is scrolled. */
-#smarttavern_panel .smarttavern_workflow_switch {
-    position: sticky;
-    top: -8px;
-    z-index: 1;
-    display: flex;
-    gap: 6px;
-    padding: 6px 0;
-    background: var(--SmartThemeBlurTintColor);
-}
-
-#smarttavern_panel .smarttavern_workflow_switch button {
-    flex: 1;
-    margin: 0;
-    font: inherit;
-    color: inherit;
-}
-
-#smarttavern_panel .smarttavern_workflow_switch button[aria-pressed="true"] {
-    color: var(--SmartThemeQuoteColor);
-    border-color: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel .smarttavern_workflow[hidden] {
-    display: none;
-}
-
-/* Steps tab: workflow section titles. */
-.smarttavern_steps_section_title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 10px 0 4px;
-    font-weight: 600;
-    opacity: 0.85;
 }
 
 .smarttavern_popup_section_title {
@@ -302,11 +260,6 @@
     grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
     gap: 4px 12px;
     margin-bottom: 6px;
-}
-
-#smarttavern_panel .smarttavern_textarea {
-    width: 100%;
-    resize: vertical;
 }
 
 #smarttavern_panel hr {
@@ -1000,263 +953,7 @@
     }
 }
 
-/* ------------------------------------------------------------------
-   Story Director tab: status line, directive preview, editable fields.
-   ------------------------------------------------------------------ */
-
-#smarttavern_panel .smarttavern_story_status {
-    border: 1px solid var(--SmartThemeBorderColor, transparent);
-    border-radius: 8px;
-    padding: 4px 8px;
-    margin: 6px 0;
-    font-size: 0.85em;
-    opacity: 0.85;
-}
-
-#smarttavern_panel .smarttavern_story_directive {
-    white-space: pre-wrap;
-    word-break: break-word;
-    background: var(--black30a, rgba(0, 0, 0, 0.3));
-    border-radius: 8px;
-    padding: 8px;
-    margin: 4px 0;
-    max-height: 220px;
-    overflow-y: auto;
-    font-size: 0.85em;
-}
-
-#smarttavern_panel .smarttavern_story_textarea {
-    width: 100%;
-    resize: vertical;
-    min-height: 44px;
-    max-height: 40vh;
-}
-
-/* Cast rows are grids of name/role/wants/secret; the labels are rendered only on
-   the first row, so the columns line up without repeating them. */
-#smarttavern_panel .smarttavern_story_cast_row {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 4px 8px;
-    margin: 4px 0;
-}
-
-#smarttavern_panel .smarttavern_story_cast_row textarea,
-#smarttavern_panel .smarttavern_story_cast_row input {
-    width: 100%;
-}
-
-/* ------------------------------------------------------------------
-   Thinking agent: HUD skip button (shares the refinement controls
-   pattern), ask-user popup, Agent tab transcript + memory undo log.
-   ------------------------------------------------------------------ */
-
-#smarttavern_activity_body .smarttavern_act_agent_controls:not([hidden]) {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    flex-shrink: 0;
-    padding: 7px 10px;
-}
-
-#smarttavern_activity_body .smarttavern_act_agent_controls .menu_button {
-    flex: 0 1 auto;
-    width: auto;
-    margin: 0;
-    padding: 5px 12px;
-}
-
-.smarttavern_ask_body h3 {
-    margin: 0 0 8px;
-}
-
-.smarttavern_ask_question {
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: 1.05em;
-    margin: 0 0 4px;
-}
-
-.smarttavern_ask_hint {
-    opacity: 0.7;
-    font-size: 0.85em;
-    margin-bottom: 6px;
-}
-
-dialog.smarttavern_user_popup {
-    width: min(480px, calc(100vw - 24px));
-    max-width: calc(100vw - 24px);
-    max-height: calc(100dvh - 24px);
-    overflow-y: auto;
-    box-sizing: border-box;
-}
-
-.smarttavern_user_popup .popup-input {
-    width: 100%;
-    min-width: 0;
-    box-sizing: border-box;
-    font-size: 16px;
-    resize: vertical;
-}
-
-.smarttavern_user_popup .popup-controls .menu_button {
-    min-height: 44px;
-}
-
-#smarttavern_panel .smarttavern_agent_step {
-    border: 1px solid var(--SmartThemeBorderColor, transparent);
-    border-radius: 8px;
-    padding: 4px 8px;
-    margin: 4px 0;
-    font-size: 0.85em;
-}
-
-#smarttavern_panel .smarttavern_agent_step_title {
-    font-weight: 600;
-    opacity: 0.9;
-}
-
-#smarttavern_panel .smarttavern_agent_info .smarttavern_agent_step_title,
-#smarttavern_panel .smarttavern_agent_ok .smarttavern_agent_step_title {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel .smarttavern_agent_error .smarttavern_agent_step_title {
-    color: var(--fullred, rgba(255, 0, 0, 1));
-}
-
-#smarttavern_panel .smarttavern_agent_step_text {
-    white-space: pre-wrap;
-    word-break: break-word;
-    margin: 4px 0 2px;
-    max-height: 180px;
-    overflow-y: auto;
-    opacity: 0.9;
-}
-
-#smarttavern_panel .smarttavern_agent_memory_row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 2px 0;
-    font-size: 0.85em;
-}
-
-#smarttavern_panel .smarttavern_agent_memory_action {
-    flex: 0 0 auto;
-    min-width: 48px;
-    text-align: center;
-    text-transform: uppercase;
-    font-size: 0.85em;
-    letter-spacing: 0.04em;
-    border-radius: 6px;
-    padding: 1px 6px;
-    border: 1px solid var(--SmartThemeBorderColor, transparent);
-}
-
-#smarttavern_panel .smarttavern_agent_action_create {
-    color: var(--SmartThemeGreenColor, #75ac28);
-}
-
-#smarttavern_panel .smarttavern_agent_action_update {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel .smarttavern_agent_action_delete {
-    color: var(--fullred, rgba(255, 0, 0, 1));
-}
-
-#smarttavern_panel .smarttavern_agent_memory_title {
-    flex: 1 1 auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-/* Thinking agent — rulings ledger */
-
-#smarttavern_panel .smarttavern_ruling_row {
-    border: 1px solid var(--SmartThemeBorderColor, transparent);
-    border-radius: 8px;
-    padding: 6px 8px;
-    margin: 4px 0;
-    font-size: 0.85em;
-}
-
-#smarttavern_panel .smarttavern_ruling_meta {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-
-#smarttavern_panel .smarttavern_ruling_id {
-    font-weight: 700;
-    opacity: 0.9;
-}
-
-#smarttavern_panel .smarttavern_ruling_status,
-#smarttavern_panel .smarttavern_ruling_conf,
-#smarttavern_panel .smarttavern_ruling_source,
-#smarttavern_panel .smarttavern_ruling_uses,
-#smarttavern_panel .smarttavern_ruling_surfaced {
-    text-transform: uppercase;
-    font-size: 0.85em;
-    letter-spacing: 0.04em;
-    border-radius: 6px;
-    padding: 1px 6px;
-    border: 1px solid var(--SmartThemeBorderColor, transparent);
-    white-space: nowrap;
-}
-
-#smarttavern_panel .smarttavern_ruling_status_active,
-#smarttavern_panel .smarttavern_ruling_conf_high {
-    color: var(--SmartThemeGreenColor, #75ac28);
-}
-
-#smarttavern_panel .smarttavern_ruling_status_tentative,
-#smarttavern_panel .smarttavern_ruling_conf_low {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel .smarttavern_ruling_status_superseded,
-#smarttavern_panel .smarttavern_ruling_conf_medium {
-    opacity: 0.65;
-}
-
-#smarttavern_panel .smarttavern_ruling_surfaced {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel .smarttavern_ruling_spacer {
-    flex: 1 1 auto;
-}
-
-#smarttavern_panel .smarttavern_ruling_pin.is-pinned {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel .smarttavern_ruling_question {
-    opacity: 0.75;
-    margin: 2px 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-#smarttavern_panel .smarttavern_ruling_text {
-    width: 100%;
-    margin: 4px 0 2px;
-    resize: vertical;
-    font-size: 0.95em;
-}
-
-#smarttavern_panel #smarttavern_ruling_question {
-    flex: 1 1 auto;
-}
-
-/* Lean context: per-field inject controls and per-step activation / reuse / priority row. */
+/* Profile schema: per-field inject controls. */
 .smarttavern_field_row {
     flex-wrap: wrap;
 }
@@ -1265,180 +962,27 @@ dialog.smarttavern_user_popup {
     flex: 1 1 100%;
 }
 
-.smarttavern_step_lean {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-top: 4px;
-}
-
-.smarttavern_step_lean .smarttavern_step_priority {
-    width: 64px;
-}
-
-.smarttavern_step_lean .smarttavern_step_keywords_wrap {
-    flex: 1 1 100%;
-}
-
-.smarttavern_step_lean .smarttavern_step_keywords {
-    width: 100%;
-}
-
-.smarttavern_step_card.collapsed .smarttavern_step_lean {
-    display: none;
-}
-
-/* Scene tab: key label, author badges and the pin / lock toggles reuse the ruling-row styles. */
-#smarttavern_panel .smarttavern_scene_key {
-    font-weight: 700;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-#smarttavern_panel .smarttavern_agent_action_tracker {
-    color: var(--SmartThemeGreenColor, #75ac28);
-}
-
-#smarttavern_panel .smarttavern_agent_action_agent {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel .smarttavern_agent_action_user,
-#smarttavern_panel .smarttavern_agent_action_add,
-#smarttavern_panel .smarttavern_agent_action_edit,
-#smarttavern_panel .smarttavern_agent_action_clear {
-    opacity: 0.85;
-}
-
-#smarttavern_panel .smarttavern_scene_pin.is-pinned,
-#smarttavern_panel .smarttavern_scene_lock.is-pinned {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel #smarttavern_scene_new_key,
-#smarttavern_panel #smarttavern_scene_new_value {
-    flex: 1 1 120px;
-    min-width: 0;
-}
-
-/* GM engine (Agent tab): progress clock bars and the clock/agenda rows. */
-#smarttavern_panel .smarttavern_gm_bar {
-    height: 6px;
-    margin: 4px 0;
-    border-radius: 3px;
-    overflow: hidden;
-    background: var(--SmartThemeBorderColor);
-}
-
-#smarttavern_panel .smarttavern_gm_bar > span {
-    display: block;
-    height: 100%;
-    background: var(--SmartThemeQuoteColor);
-}
-
-#smarttavern_panel .smarttavern_gm_clock_advance.disabled {
-    opacity: 0.4;
-    pointer-events: none;
-}
-
-#smarttavern_panel #smarttavern_gm_transcript summary {
-    cursor: pointer;
-    margin: 4px 0;
-}
-
-#smarttavern_panel #smarttavern_gm_clock_name,
-#smarttavern_panel #smarttavern_gm_clock_consequence {
-    flex: 1 1 120px;
-    min-width: 0;
-}
-
-#smarttavern_panel #smarttavern_gm_clock_segments {
-    flex: 0 0 64px;
-    min-width: 0;
-}
-
 .mes[is_user="true"] .smarttavern_refine_btn,
 .mes[is_system="true"] .smarttavern_refine_btn {
     display: none;
 }
 
-/* Life sim: the needs strip under the user's latest message */
-.smarttavern_needs_hud {
-    margin: 4px 0 2px;
-    font-family: var(--monoFontFamily, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-    font-size: 0.78em;
-    line-height: 1.5;
-    color: var(--SmartThemeBodyColor, inherit);
+/* Triage and guided refinement blocks (Passes tab) */
+.smarttavern_auto_block {
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
 }
-.smarttavern_hud_toggle {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 2px 12px;
+.smarttavern_prompt_details summary {
+    cursor: pointer;
+    opacity: 0.8;
+    margin: 4px 0;
+}
+.smarttavern_step_focus {
     width: 100%;
-    padding: 3px 8px;
-    margin: 0;
-    font: inherit;
-    text-align: left;
-    color: inherit;
-    cursor: pointer;
-    background: var(--black30a, rgba(0, 0, 0, 0.25));
-    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.35));
-    border-radius: 6px;
+    margin: 4px 0;
 }
-.smarttavern_hud_toggle:focus-visible,
-.smarttavern_hud_action:focus-visible {
-    outline: 2px solid var(--SmartThemeQuoteColor, currentColor);
-    outline-offset: 1px;
+.smarttavern_step_card.collapsed .smarttavern_step_focus {
+    display: none;
 }
-.smarttavern_hud_clock { opacity: 0.75; white-space: nowrap; }
-.smarttavern_hud_need { white-space: nowrap; }
-.smarttavern_hud_label { opacity: 0.85; }
-.smarttavern_hud_bar { letter-spacing: 1px; }
-.smarttavern_hud_level_0 .smarttavern_hud_bar { color: var(--smarttavern-need-0, #4caf50); }
-.smarttavern_hud_level_1 .smarttavern_hud_bar { color: var(--smarttavern-need-1, #8bc34a); }
-.smarttavern_hud_level_2 .smarttavern_hud_bar { color: var(--smarttavern-need-2, #ffc107); }
-.smarttavern_hud_level_3 .smarttavern_hud_bar { color: var(--smarttavern-need-3, #ff9800); }
-.smarttavern_hud_level_4 .smarttavern_hud_bar { color: var(--smarttavern-need-4, #f44336); }
-.smarttavern_hud_actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-.smarttavern_hud_actions[hidden] { display: none; }
-.smarttavern_hud_action {
-    min-height: 32px;
-    padding: 2px 10px;
-    font: inherit;
-    color: inherit;
-    cursor: pointer;
-    background: transparent;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.5));
-    border-radius: 6px;
-}
-.smarttavern_hud_action:hover { background: var(--white30a, rgba(255, 255, 255, 0.12)); }
-@media (max-width: 600px) {
-    .smarttavern_needs_hud { font-size: 0.72em; }
-    .smarttavern_hud_toggle { gap: 2px 8px; }
-}
-
-/* Life sim: per-card cast setup dialog and the Scene tab peek */
-.smarttavern_cast_form { text-align: left; }
-.smarttavern_cast_flags {
-    margin: 6px 0;
-    padding: 6px 10px;
-    border-left: 3px solid var(--smarttavern-need-3, #ff9800);
-    background: rgba(255, 152, 0, 0.12);
-}
-.smarttavern_cast_actor, .smarttavern_cast_shared {
-    margin: 8px 0;
-    padding: 6px 10px;
-    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, 0.35));
-    border-radius: 6px;
-}
-.smarttavern_cast_need { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 4px 0; }
-.smarttavern_cast_need .smarttavern_cast_label { flex: 1 1 8em; min-width: 0; }
-.smarttavern_cast_need details { flex: 1 1 100%; }
-.smarttavern_cast_need textarea { width: 100%; box-sizing: border-box; }
-.smarttavern_cast_share { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin: 2px 0; }
-.smarttavern_cast_share > span { min-width: 6em; font-weight: bold; }
-.smarttavern_scene_needs { margin: 6px 0; }
-.smarttavern_scene_need_row { padding-left: 1em; }

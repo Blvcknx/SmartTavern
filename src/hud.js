@@ -5,7 +5,6 @@ import { getContext } from '../../../../extensions.js';
 import { getSettings, charKey, resolveTargetChar, resolveMemberByMessageName, log, warn } from './state.js';
 import { updateProfile } from './profiles.js';
 import { openPanel, promptForGuide } from './panel.js';
-import { openNarrationDialog } from './narration.js';
 import { pickMessageAndRefine } from './refine-ui.js';
 
 const LONG_PRESS_MS = 550;
@@ -30,7 +29,6 @@ function floatingDisabled() {
 
 function applyFloatingMode() {
     $('#smarttavern_wand_button').toggle(!floatingDisabled());
-    $('#smarttavern_scene_button').toggle(!floatingDisabled());
     $('#smarttavern_refine_button').toggle(!floatingDisabled());
     hideMenu();
 }
@@ -52,9 +50,6 @@ function addWandButton() {
         </div>`);
     item.on('click', () => openPanel());
     $menu.append(item);
-    const scene = $('<div id="smarttavern_scene_button" class="list-group-item flex-container flexGap5"><div class="fa-solid fa-feather extensionsMenuExtensionButton"></div><span>SmartTavern: Introduce scene…</span></div>');
-    scene.on('click', () => openNarrationDialog());
-    $menu.append(scene);
     const refine = $('<div id="smarttavern_refine_button" class="list-group-item flex-container flexGap5"><div class="fa-solid fa-wand-magic-sparkles extensionsMenuExtensionButton"></div><span>SmartTavern: Refine a reply…</span></div>');
     refine.on('click', () => { void pickMessageAndRefine(); });
     $menu.append(refine);
@@ -150,7 +145,7 @@ function ensureMenu() {
         <div id="smarttavern_ctx_menu">
             <div class="smarttavern_ctx_title"></div>
             <div class="smarttavern_ctx_item" data-action="bio"><div class="fa-solid fa-user-pen extensionsMenuExtensionButton"></div><span>Edit living bio</span></div>
-            <div class="smarttavern_ctx_item" data-action="steps"><div class="fa-solid fa-diagram-project extensionsMenuExtensionButton"></div><span>Edit pipeline</span></div>
+            <div class="smarttavern_ctx_item" data-action="steps"><div class="fa-solid fa-user-pen extensionsMenuExtensionButton"></div><span>Edit passes</span></div>
             <div class="smarttavern_ctx_item" data-action="update"><div class="fa-solid fa-arrows-rotate extensionsMenuExtensionButton"></div><span>Update bio now</span></div>
             <div class="smarttavern_ctx_item" data-action="guided-update"><div class="fa-solid fa-compass extensionsMenuExtensionButton"></div><span>Guided update…</span></div>
             <div class="smarttavern_ctx_item" data-action="results"><div class="fa-solid fa-square-poll-horizontal extensionsMenuExtensionButton"></div><span>Last result</span></div>

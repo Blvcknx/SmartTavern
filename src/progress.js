@@ -65,10 +65,9 @@ function build() {
                     <button type="button" class="smarttavern_act_clear" title="Clear retained activity entries">Clear log</button>
                     <button type="button" class="smarttavern_act_close" title="Collapse activity" aria-label="Collapse activity"><i class="fa-solid fa-xmark"></i></button>
                 </div>
-                <label class="smarttavern_act_autoclear checkbox" title="When on, a new expansion or refinement run clears the previous run's log entries first."><input type="checkbox" class="smarttavern_act_autoclear_box"><span>Clear the log at the start of each run</span></label>
+                <label class="smarttavern_act_autoclear checkbox" title="When on, a new refinement run clears the previous run's log entries first."><input type="checkbox" class="smarttavern_act_autoclear_box"><span>Clear the log at the start of each run</span></label>
                 <div class="smarttavern_act_steps"></div>
                 <div class="smarttavern_act_refinement_controls" hidden></div>
-                <div class="smarttavern_act_agent_controls" hidden></div>
                 <div class="smarttavern_act_current"></div>
                 <div class="smarttavern_act_log"></div>
             </div>
@@ -246,14 +245,6 @@ export function activityRefinementControls({ onSkip = null, onEnough = null } = 
     controls.empty().prop('hidden', !onSkip && !onEnough);
     if (onSkip) $('<button type="button" class="menu_button">Skip pass</button>').on('click', onSkip).appendTo(controls);
     if (onEnough) $('<button type="button" class="menu_button">That\'s enough</button>').on('click', onEnough).appendTo(controls);
-}
-
-/** Thinking agent: a Skip button while the loop runs; no arguments clear it. */
-export function activityAgentControls({ onSkip = null } = {}) {
-    build();
-    const controls = $root.find('.smarttavern_act_agent_controls');
-    controls.empty().prop('hidden', !onSkip);
-    if (onSkip) $('<button type="button" class="menu_button">Skip thinking</button>').on('click', onSkip).appendTo(controls);
 }
 
 /** Appends a completed entry (call output or informational note) to the log. */
