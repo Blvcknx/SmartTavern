@@ -7,7 +7,7 @@
 // document.getElementById would fail on detached nodes.
 import { getContext } from '../../../../extensions.js';
 import {
-    DEFAULT_FIELDS, DEFAULT_REFINEMENT_STEPS,
+    DEFAULT_FIELDS, DEFAULT_REFINEMENT_STEPS, TRIAGE_REFINEMENT_STEPS, DEFAULT_TRIAGE_PROMPT, DEFAULT_GUIDED_PROMPT,
     normalizeStepSampling,
     getSettings, saveSettings, allStoredProfiles, clearAllProfiles,
     resolveTargetChar, getGroupMembers, getMainCharacter, charKey,
@@ -332,10 +332,50 @@ function buildPanelHtml() {
                     {{steps}} for earlier pass outputs. Each pass may pin its own Connection Manager profile
                     and lookback. Click a card header to expand or collapse it.
                 </div>
+                <div class="smarttavern_auto_block">
+                    <label class="checkbox" title="One cheap call reads each fresh reply and reports concrete problems per pass. Only the passes it flags run (plus passes set to Always), each with its findings in {{findings}}. If the triage answer is unusable, every automatic pass runs.">
+                        <input id="smarttavern_triageEnabled" type="checkbox" ${settings.triageEnabled ? 'checked' : ''}>
+                        <span>Triage: run only the passes the reply needs</span>
+                    </label>
+                    <div class="smarttavern_triage_only">
+                        <div class="smarttavern_grid">
+                            <label>Triage connection profile
+                                <select id="smarttavern_triageProfileId" class="smarttavern_profile_select"></select>
+                            </label>
+                            <label>Triage chat lookback (messages)
+                                <input id="smarttavern_triageLookback" class="text_margin_input" type="number" min="0" max="200" step="1" value="${settings.triageLookback}">
+                            </label>
+                        </div>
+                        <label class="checkbox"><input id="smarttavern_triageReasoning" type="checkbox" ${settings.triageReasoning ? 'checked' : ''}><span>Triage reasoning</span></label>
+                        <details class="smarttavern_prompt_details">
+                            <summary>Triage prompt ({{passes}} lists each automatic pass with its focus line; {{draft}} is numbered)</summary>
+                            <textarea id="smarttavern_triagePrompt" class="smarttavern_step_prompt" rows="8">${escapeHtml(settings.triagePrompt)}</textarea>
+                            <a id="smarttavern_triagePrompt_reset" class="menu_button"><i class="fa-solid fa-rotate-left"></i><span>Default prompt</span></a>
+                        </details>
+                    </div>
+                </div>
+                <div class="smarttavern_auto_block">
+                    <div class="smarttavern_hint">Guided refinement: pick "Guided…" in a message's refine menu (or /smarttavern-guide text), type what to fix, and one surgical pass applies it. Your text reaches the prompt as {{findings}}.</div>
+                    <div class="smarttavern_grid">
+                        <label title="Active connection here means: the profile of your first enabled pass that pins one, else the active connection">Guided connection profile
+                            <select id="smarttavern_guidedProfileId" class="smarttavern_profile_select"></select>
+                        </label>
+                        <label>Guided chat lookback (messages)
+                            <input id="smarttavern_guidedLookback" class="text_margin_input" type="number" min="0" max="200" step="1" value="${settings.guidedLookback}">
+                        </label>
+                    </div>
+                    <label class="checkbox"><input id="smarttavern_guidedReasoning" type="checkbox" ${settings.guidedReasoning ? 'checked' : ''}><span>Guided reasoning</span></label>
+                    <details class="smarttavern_prompt_details">
+                        <summary>Guided prompt</summary>
+                        <textarea id="smarttavern_guidedPrompt" class="smarttavern_step_prompt" rows="8">${escapeHtml(settings.guidedPrompt)}</textarea>
+                        <a id="smarttavern_guidedPrompt_reset" class="menu_button"><i class="fa-solid fa-rotate-left"></i><span>Default prompt</span></a>
+                    </details>
+                </div>
                 <div id="smarttavern_refinement_steps"></div>
                 <div class="smarttavern_row_actions">
                     <a id="smarttavern_add_refinement_step" class="menu_button"><i class="fa-solid fa-plus"></i><span>Add refinement pass</span></a>
                     <a id="smarttavern_restore_refinement_steps" class="menu_button" title="Replace the refinement list with the default 3-pass preset (Body / Character / Prose)"><i class="fa-solid fa-rotate-left"></i><span>Refinement preset</span></a>
+                    <a id="smarttavern_triage_refinement_steps" class="menu_button" title="Replace the refinement list with the triage preset (Truth / Craft / Polish), made for Triage: each pass fixes only what triage found"><i class="fa-solid fa-filter"></i><span>Triage preset</span></a>
                 </div>
             </div>
 
@@ -496,6 +536,13 @@ const PANEL_CONTROLS = [
     ['smarttavern_updaterMaxTokens', 'updaterMaxTokens', 'number'],
     ['smarttavern_genRetries', 'genRetries', 'number'],
     ['smarttavern_genRetryDelayMs', 'genRetryDelayMs', 'number'],
+    ['smarttavern_triageEnabled', 'triageEnabled', 'checkbox'],
+    ['smarttavern_triageReasoning', 'triageReasoning', 'checkbox'],
+    ['smarttavern_triageLookback', 'triageLookback', 'number'],
+    ['smarttavern_triagePrompt', 'triagePrompt', 'text'],
+    ['smarttavern_guidedReasoning', 'guidedReasoning', 'checkbox'],
+    ['smarttavern_guidedLookback', 'guidedLookback', 'number'],
+    ['smarttavern_guidedPrompt', 'guidedPrompt', 'text'],
 ];
 
 function wireGeneralControls() {
@@ -511,7 +558,7 @@ function wireGeneralControls() {
             refreshStatus();
             // The refinement toggle re-scopes the visible settings; the enable toggle exists
             // in both the drawer and this panel — keep them in sync.
-            if (id === 'smarttavern_refinementEnabled') applyModeVisibility();
+            if (id === 'smarttavern_refinementEnabled' || id === 'smarttavern_triageEnabled') applyModeVisibility();
             if (id === 'smarttavern_enabled') $('#smarttavern_drawer_enabled').prop('checked', el.checked);
         });
     }
@@ -523,11 +570,21 @@ function wireGeneralControls() {
         document.dispatchEvent(new CustomEvent('smarttavern:floating-changed'));
     });
 
-    const select = $panel().find('#smarttavern_profileUpdateProfileId').get(0);
-    select?.addEventListener('change', () => {
-        getSettings().profileUpdateProfileId = String(select.value ?? '');
-        saveSettings();
-    });
+    for (const [id, key] of [['smarttavern_profileUpdateProfileId', 'profileUpdateProfileId'], ['smarttavern_triageProfileId', 'triageProfileId'], ['smarttavern_guidedProfileId', 'guidedProfileId']]) {
+        const select = $panel().find(`#${id}`).get(0);
+        select?.addEventListener('change', () => {
+            getSettings()[key] = String(select.value ?? '');
+            saveSettings();
+        });
+    }
+    // An emptied prompt falls back to the default on load; the buttons restore it now.
+    for (const [key, fallback] of [['triagePrompt', DEFAULT_TRIAGE_PROMPT], ['guidedPrompt', DEFAULT_GUIDED_PROMPT]]) {
+        $panel().find(`#smarttavern_${key}_reset`).on('click', () => {
+            getSettings()[key] = fallback;
+            saveSettings();
+            $panel().find(`#smarttavern_${key}`).val(fallback).trigger('input');
+        });
+    }
 
     const displayEl = $panel().find('#smarttavern_refinementDisplay').get(0);
     displayEl?.addEventListener('change', () => {
@@ -543,6 +600,7 @@ function applyModeVisibility() {
     const refinement = settings.refinementEnabled !== false;
     $panel().find('.smarttavern_refinement_only').toggle(refinement);
     $panel().find('.smarttavern_veil_only').toggle(refinement && settings.refinementDisplay !== 'off');
+    $panel().find('.smarttavern_triage_only').toggle(Boolean(settings.triageEnabled));
 }
 
 export function refreshStatus() {
@@ -860,8 +918,9 @@ function renderStepCards($container, steps) {
                         <option value="surgical"${editMode === 'surgical' ? ' selected' : ''}>Surgical edits</option>
                         <option value="full"${editMode === 'full' ? ' selected' : ''}>Full rewrite</option>
                     </select>
-                    <select class="smarttavern_step_trigger" title="When this pass runs. Automatically: after every fresh reply. Only when I trigger it: never on its own; use the SmartTavern refine button in a message's actions menu or /smarttavern-refine.">
-                        <option value="auto"${step.trigger !== 'manual' ? ' selected' : ''}>Runs: Automatically</option>
+                    <select class="smarttavern_step_trigger" title="When this pass runs. Automatically: after every fresh reply, or only when triage flags it while Triage is on. Always: every fresh reply, even with Triage on. Only when I trigger it: never on its own; use the SmartTavern refine button in a message's actions menu or /smarttavern-refine.">
+                        <option value="auto"${step.trigger !== 'manual' && step.trigger !== 'always' ? ' selected' : ''}>Runs: Automatically</option>
+                        <option value="always"${step.trigger === 'always' ? ' selected' : ''}>Runs: Always (skips triage)</option>
                         <option value="manual"${step.trigger === 'manual' ? ' selected' : ''}>Runs: Only when I trigger it</option>
                     </select>
                     <input class="text_margin_input smarttavern_step_lookback" type="number" min="0" max="200" step="1"
@@ -880,6 +939,9 @@ function renderStepCards($container, steps) {
                         <a class="menu_button menu_button_icon smarttavern_step_delete" title="Delete pass"><i class="fa-solid fa-trash"></i></a>
                     </div>
                 </div>
+                <input class="text_pole smarttavern_step_focus" type="text" value="${escapeHtml(step.focus ?? '')}"
+                    placeholder="Focus for triage (one line): what this pass fixes, e.g. character voice and motivation"
+                    title="Triage reads this line to decide whether the reply needs this pass. Use {{findings}} in the prompt to place triage's findings (appended otherwise).">
                 <textarea class="smarttavern_step_prompt" rows="6" placeholder="${escapeHtml(placeholder)}">${escapeHtml(step.prompt)}</textarea>
                 <div class="smarttavern_step_sampling">
                     <button type="button" class="menu_button smarttavern_sampling_toggle" aria-expanded="false"><i class="fa-solid fa-sliders"></i> Sampling</button>
@@ -918,7 +980,12 @@ function renderStepCards($container, steps) {
             saveSettings();
         });
         card.find('.smarttavern_step_trigger').on('change', function () {
-            steps[index].trigger = /** @type {HTMLSelectElement} */ (this).value === 'manual' ? 'manual' : 'auto';
+            const value = String(/** @type {HTMLSelectElement} */ (this).value);
+            steps[index].trigger = ['manual', 'always'].includes(value) ? value : 'auto';
+            saveSettings();
+        });
+        card.find('.smarttavern_step_focus').on('input', function () {
+            steps[index].focus = String(/** @type {HTMLInputElement} */ (this).value);
             saveSettings();
         });
         card.find('.smarttavern_step_name').on('input', function () {
@@ -1005,8 +1072,10 @@ export function refreshProfileSelects() {
         $select.data('stProfileOptions', signature);
         $select.html(profileOptionsHtml(selectedId ?? '', profiles));
     };
-    const updater = $panel().find('#smarttavern_profileUpdateProfileId').get(0);
-    if (updater) refresh(updater, settings.profileUpdateProfileId ?? '');
+    for (const [id, key] of [['smarttavern_profileUpdateProfileId', 'profileUpdateProfileId'], ['smarttavern_triageProfileId', 'triageProfileId'], ['smarttavern_guidedProfileId', 'guidedProfileId']]) {
+        const select = $panel().find(`#${id}`).get(0);
+        if (select) refresh(select, settings[key] ?? '');
+    }
     updateBadge($panel().find('#smarttavern_updater_missing_profile'), settings.profileUpdateProfileId ?? '');
     // Each pass select carries its own step object so index-based lookups stay correct.
     $panel().find('.smarttavern_step_profile').each(function () {
@@ -1051,6 +1120,7 @@ function addStep() {
         lookback: null,
         editMode: 'surgical',
         trigger: 'auto',
+        focus: '',
         prompt: '',
     });
     saveSettings();
@@ -1068,7 +1138,23 @@ async function restoreDefaultRefinementSteps() {
     renderStepEditor();
 }
 
+async function loadTriagePreset() {
+    const confirmed = await confirmPopup(
+        'Load the triage preset?',
+        'This replaces your refinement pass list with Truth (character + logic), Craft (vivid details and natural beats, never new plot) and Polish (repetition and wording). Each is surgical and fixes only what triage reports, and Triage is switched on. Your current passes are lost unless you note them down first.',
+    );
+    if (!confirmed) return;
+    const settings = getSettings();
+    settings.refinementSteps = structuredClone(TRIAGE_REFINEMENT_STEPS).map(s => ({ ...s }));
+    settings.triageEnabled = true;
+    saveSettings();
+    $panel().find('#smarttavern_triageEnabled').prop('checked', true);
+    applyModeVisibility();
+    renderStepEditor();
+}
+
 function wireDataButtons() {
+    $panel().find('#smarttavern_triage_refinement_steps').on('click', loadTriagePreset);
     $panel().find('#smarttavern_add_field').on('click', addField);
     $panel().find('#smarttavern_restore_fields').on('click', restoreDefaultFields);
     $panel().find('#smarttavern_add_refinement_step').on('click', addStep);

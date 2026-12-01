@@ -16,6 +16,7 @@ import { bootstrapProfile, serializeProfile } from './profiles.js';
 import { activityStart, activityStatus, activityEntry, activityFail, activityEnd, activitySteps, activityStepState, activityRefinementControls } from './progress.js';
 import { refinementPhase, refinementIssues, hasRefinedPayload, parseDraftEdits, editIssues, applyDraftEdits, numberedDraft, paragraphBlocks, stripThinkBlocks } from './refinement-checks.js';
 import { applyVeil, setVeilStep, setVeilStatus, revealVeil, dismissVeil, armPreVeil } from './veil.js';
+import { TRIAGE_NAME, TRIAGE_SYSTEM, passLabel, passTrigger, triagePassList, parseTriage, formatFindings, selectTriagedSteps } from './triage-core.js';
 
 const MACRO_RE = /\{\{\s*([^{}]+?)\s*\}\}/g;
 
@@ -187,9 +188,10 @@ function stripNumberedParagraphs(text) {
  * chat excerpts so the draft is never duplicated inside {{chat}}. `draftPlain` is the
  * unrendered working draft: surgical passes pass the numbered rendering as `currentDraft`
  * and the plain text as `draftPlain`, so {{draft}} shows the numbered paragraphs while
- * {{draft_plain}} / {{draft_paragraphs}} still resolve usefully.
+ * {{draft_plain}} / {{draft_paragraphs}} still resolve usefully. `findings` (a string) feeds
+ * {{findings}} in passes that triage flagged; `triagePasses` feeds {{passes}} in the triage prompt.
  */
-export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, step = null, stepsList = null, currentDraft = null, originalDraft = null, draftPlain = null, draftMessageId = null }) {
+export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, step = null, stepsList = null, currentDraft = null, originalDraft = null, draftPlain = null, draftMessageId = null, findings = null, triagePasses = null }) {
     const fieldLookup = new Map((settings.fields ?? []).map(f => [String(f?.name ?? '').trim().toLowerCase(), String(f?.name ?? '')]));
     const list = Array.isArray(stepsList) ? stepsList : (Array.isArray(settings.refinementSteps) ? settings.refinementSteps : []);
     const stepLookup = new Map(list.map(s => [String(s?.name ?? '').trim().toLowerCase(), String(s?.name ?? '')]));
@@ -222,6 +224,9 @@ export function makeMacroResolver({ char, profile, chat, stepOutputs, settings, 
         const chatN = m.match(/^chat:(\d+)$/);
         if (chatN) return chatExcerpt(excerptChat, Number(chatN[1]));
         if (m === 'steps') return stepBlocks(list, stepOutputs).join('\n\n') || '(no step outputs yet)';
+        // Triage: this pass's findings (empty without triage) / the assignable pass list.
+        if (m === 'findings') return findings ?? '';
+        if (m === 'passes' && triagePasses !== null) return triagePasses;
         if (m.startsWith('field:')) {
             const canonical = fieldLookup.get(raw.slice(6).trim().toLowerCase());
             const value = canonical ? profile?.fields?.[canonical] : undefined;
@@ -270,14 +275,19 @@ export function effectiveRefinementSteps(settings) {
         .map(s => ({ ...s }));
 }
 
-/** 'manual' when the user runs the pass themselves; anything else (built-ins included) is 'auto'. */
+/** 'auto' (triage decides), 'always' (every fresh reply) or 'manual' (only when the user runs it). */
 export function refinementPassTrigger(step) {
-    return step?.trigger === 'manual' && !step?.builtin ? 'manual' : 'auto';
+    return passTrigger(step);
 }
 
-/** The passes that run automatically after a fresh reply (trigger 'auto'). */
+/** The passes that may run after a fresh reply (triggers 'auto' and 'always'). */
 export function autoRefinementSteps(settings) {
-    return effectiveRefinementSteps(settings).filter(s => refinementPassTrigger(s) === 'auto');
+    return effectiveRefinementSteps(settings).filter(s => refinementPassTrigger(s) !== 'manual');
+}
+
+/** True when a run over `steps` starts with a triage call: triage on, and at least one pass it can decide. */
+export function triageActive(settings, steps, { manual = false } = {}) {
+    return Boolean(settings?.triageEnabled) && !manual && steps.some(step => refinementPassTrigger(step) === 'auto');
 }
 
 export function hasAutoRefinementPasses(settings) {
@@ -291,14 +301,48 @@ export function manualRefinementPassNames(settings = getSettings()) {
 
 /**
  * Steps a run executes. Manual runs: exactly the named passes, in configured order, regardless of
- * trigger. Dry runs preview every effective pass. Automatic runs: the 'auto' passes only.
+ * trigger. Dry runs preview every effective pass (the automatic ones when triage is on).
+ * Automatic runs: the 'auto' and 'always' passes (triage may then drop unflagged 'auto' ones).
  */
-function selectRefinementSteps(settings, { passes = null, manual = false, dryRun = false } = {}) {
+function selectRefinementSteps(settings, { passes = null, manual = false, dryRun = false, guide = '' } = {}) {
+    if (guide) return [guidedRefinementStep(settings, guide)];
     if (manual) {
         const wanted = new Set((passes ?? []).map(n => String(n).trim().toLowerCase()));
         return effectiveRefinementSteps(settings).filter(s => wanted.has(String(s.name || 'Unnamed pass').trim().toLowerCase()));
     }
-    return dryRun ? effectiveRefinementSteps(settings) : autoRefinementSteps(settings);
+    // A dry run previews every pass; with triage it previews what an automatic run would do.
+    return dryRun && !settings.triageEnabled ? effectiveRefinementSteps(settings) : autoRefinementSteps(settings);
+}
+
+export const GUIDED_PASS_NAME = 'Guided';
+
+/**
+ * The one-off surgical pass of a guided run: the user's typed instructions travel as its
+ * {{findings}}. Without its own profile it uses the first enabled pass's profile.
+ */
+export function guidedRefinementStep(settings, guide) {
+    const fallbackProfile = effectiveRefinementSteps(settings).find(s => s.profileId)?.profileId ?? '';
+    return {
+        name: GUIDED_PASS_NAME, builtin: true, enabled: true, role: 'assistant', editMode: 'surgical', trigger: 'manual',
+        prompt: settings.guidedPrompt, profileId: settings.guidedProfileId || fallbackProfile,
+        lookback: settings.guidedLookback, reasoning: settings.guidedReasoning === true,
+        sampling: settings.guidedSampling ?? {}, findings: String(guide).trim(),
+    };
+}
+
+/**
+ * Guided refinement: one surgical pass applies what the user typed to any character
+ * message. Same rules as a manual run (no fresh reply needed, no triage).
+ */
+export async function runGuidedRefinement(messageId, instructions) {
+    const settings = getSettings();
+    const guide = String(instructions ?? '').trim();
+    if (!guide) { toastr.warning('Type what should change in the reply.', 'SmartTavern'); return null; }
+    if (!settings.enabled) { toastr.warning('SmartTavern is disabled.', 'SmartTavern'); return null; }
+    if (isRefinementBusy()) { toastr.warning('A refinement is already running.', 'SmartTavern'); return null; }
+    const result = await runRefinementPipeline(messageId, { guide });
+    if (!result) toastr.warning('Could not refine that message.', 'SmartTavern');
+    return result;
 }
 
 /**
@@ -430,12 +474,14 @@ function appendRefinementSwipe(message, draft, originalDraft) {
  * @param {{dryRun?: boolean, bootstrap?: boolean}} [options]
  * @returns {Promise<{char, profile, stepOutputs, stepStats, workingDraft, changed}|null>}
  */
-export function runRefinementPipeline(messageId, { dryRun = false, bootstrap = true, passes = null } = {}) {
+export function runRefinementPipeline(messageId, { dryRun = false, bootstrap = true, passes = null, guide = '' } = {}) {
     const settings = getSettings();
+    guide = dryRun ? '' : String(guide ?? '').trim();
     // `passes` (array of pass names) marks a MANUAL run: it works on any character
     // message, needs no fresh reply, ignores the refinement master toggle and each
     // pass's trigger, and may re-refine an already refined message.
-    const manual = !dryRun && Array.isArray(passes);
+    // `guide` (typed instructions) is a manual run of the one-off guided pass.
+    const manual = !dryRun && (Array.isArray(passes) || Boolean(guide));
     // Every non-dry-run early exit must take down a pre-veil (see armPreVeil) so the
     // message can never stay blurred; dismissVeil is a no-op when no veil is active.
     const bail = () => {
@@ -450,7 +496,7 @@ export function runRefinementPipeline(messageId, { dryRun = false, bootstrap = t
     // character) must not burn the mark either; checked again at run time below.
     if (!refinementTarget(messageId, dryRun, manual)) return bail();
     if (manual) {
-        if (!selectRefinementSteps(settings, { passes, manual }).length) return bail();
+        if (!selectRefinementSteps(settings, { passes, manual, guide }).length) return bail();
     } else if (!dryRun) {
         if (!consumeFreshReply()) return bail();
         // Only manual passes enabled: nothing runs automatically (the veil never armed).
@@ -459,7 +505,7 @@ export function runRefinementPipeline(messageId, { dryRun = false, bootstrap = t
     refinementPending++;
     const run = refinementChain.then(async () => {
         try {
-            return await runRefinementNow(messageId, { dryRun, bootstrap, passes, manual });
+            return await runRefinementNow(messageId, { dryRun, bootstrap, passes, manual, guide });
         } finally {
             // Early exits skip the inner finally; revealVeil already removed the entry of
             // a completed run, so this never cuts a reveal animation short.
@@ -486,7 +532,82 @@ function refinementTarget(messageId, dryRun, manual = false) {
     return char ? { arr, message, char } : null;
 }
 
-async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, manual = false }) {
+/**
+ * The triage call: reads the numbered draft and reports findings per 'auto' pass. Never
+ * throws for a bad answer: an error, a skip or an unusable answer comes back with
+ * `triage.ok === false` so the caller fails open. Returns null only when the draft went
+ * stale (chat change, edit, swipe) and the whole run must stop; aborts propagate.
+ */
+async function runTriage({ char, profile, arr, messageId, settings, steps, draft, originalDraft, control, isCurrentDraft, markTriage }) {
+    const startedAt = Date.now();
+    const candidates = steps.filter(step => refinementPassTrigger(step) === 'auto');
+    const names = candidates.map(passLabel);
+    const passControl = createGenerationControl();
+    const cancelPass = () => passControl.cancel();
+    control.signal.addEventListener('abort', cancelPass, { once: true });
+    if (control.signal.aborted) passControl.cancel();
+    control.pass = passControl;
+    activityRefinementControls({ onSkip: () => { passControl.skipped = true; passControl.cancel(); }, onEnough: () => { control.accepted = true; control.cancel(); } });
+    markTriage('running');
+    activityStatus(`${TRIAGE_NAME} · reading the draft`);
+    setVeilStatus(messageId, `${TRIAGE_NAME} · reading the draft`);
+    const fail = (reason, output = '') => {
+        markTriage('failed');
+        activityEntry({ title: `${TRIAGE_NAME} unusable · running every automatic pass`, text: [reason, output].filter(Boolean).join('\n\n'), tone: 'error' });
+        return { triage: { ok: false, pass: false, findings: {}, unknown: [] }, output, reason,
+            stat: { name: TRIAGE_NAME, chars: output.length, elapsedMs: Date.now() - startedAt, failed: true, issues: [reason] } };
+    };
+    try {
+        const resolve = makeMacroResolver({
+            char, profile, chat: arr, stepOutputs: {}, settings, stepsList: candidates,
+            step: { lookback: settings.triageLookback },
+            currentDraft: numberedDraft(draft), draftPlain: draft, originalDraft, draftMessageId: messageId,
+            triagePasses: triagePassList(candidates),
+        });
+        let output = '';
+        try {
+            const result = await withInternalGeneration(() => generateWithRetry({
+                signal: passControl.signal,
+                profileId: settings.triageProfileId || '',
+                systemPrompt: TRIAGE_SYSTEM,
+                sampling: settings.triageSampling ?? {},
+                reasoning: settings.triageReasoning === true,
+                prompt: substituteParamsSafe(expandMacros(settings.triagePrompt, resolve)),
+                maxTokens: settings.stepMaxTokens,
+                checkOutput: false,
+            }));
+            throwIfAborted(passControl.signal);
+            output = String(result?.content ?? '').trim();
+        } catch (error) {
+            if (isAbortError(error)) {
+                if (passControl.skipped && !control.signal.aborted) {
+                    if (!isCurrentDraft()) return null;
+                    return fail('Skipped by you.');
+                }
+                throw error;
+            }
+            if (!isCurrentDraft()) return null;
+            return fail(`Generation failed: ${error?.message ?? error}`);
+        }
+        if (!isCurrentDraft()) return null;
+        const triage = parseTriage(output, names);
+        if (!triage.ok) return fail(triage.unknown.length ? `Findings named unknown passes (${triage.unknown.join(', ')}).` : 'No findings and no PASS in the answer.', output);
+        const flagged = Object.keys(triage.findings);
+        markTriage('done');
+        activityEntry({
+            title: `${TRIAGE_NAME} · ${((Date.now() - startedAt) / 1000).toFixed(1)}s · ${triage.pass ? 'no pass needed' : `flagged ${flagged.join(', ')}`}`,
+            text: [output, ...(triage.unknown.length ? [`Ignored findings for unknown passes: ${triage.unknown.join(', ')}`] : [])].join('\n\n'),
+        });
+        return { triage, output, reason: '', stat: { name: TRIAGE_NAME, chars: output.length, elapsedMs: Date.now() - startedAt, failed: false } };
+    } finally {
+        control.signal.removeEventListener('abort', cancelPass);
+        passControl.dispose();
+        control.pass = null;
+        activityRefinementControls();
+    }
+}
+
+async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, manual = false, guide = '' }) {
     const context = getContext();
     const isCurrentChat = captureChatScope();
     const epoch = generationEpoch;
@@ -509,7 +630,11 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
         // against swipes and regenerates there.
         && (dryRun || !!context.groupId || generationEpoch === epoch);
 
-    const steps = selectRefinementSteps(settings, { passes, manual, dryRun });
+    const steps = selectRefinementSteps(settings, { passes, manual, dryRun, guide });
+    // Triage occupies chip 0 when it runs; pass chips follow it.
+    const triaging = triageActive(settings, steps, { manual });
+    const chipOffset = triaging ? 1 : 0;
+    const chipNames = [...(triaging ? [TRIAGE_NAME] : []), ...steps.map(passLabel)];
     const control = createGenerationControl();
     control.accepted = false;
     if (!dryRun) activeRefinement = control;
@@ -520,7 +645,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
     // chat. A veiled run also saves only draft + final as swipes — per-pass swipes would
     // reintroduce the spoiler in one click.
     const veiled = !dryRun && settings.refinementDisplay === 'veiled' && steps.length > 0 && applyVeil(messageId, {
-        names: steps.map(s => s.name || 'Unnamed pass'),
+        names: chipNames,
         allowPeek: settings.veilAllowPeek !== false,
         onEnough: stopRefinement,
         onSkip: skipRefinementStep,
@@ -538,6 +663,16 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
     const notices = [];
     let refinementSwipeAdded = false;
     const failureKey = bootstrapKey(char);
+    const markStep = (index, state) => {
+        activityStepState(index + chipOffset, state);
+        if (!dryRun) setVeilStep(messageId, index + chipOffset, state);
+    };
+    const markTriage = state => {
+        activityStepState(0, state);
+        if (!dryRun) setVeilStep(messageId, 0, state);
+    };
+    let triageStat = null;
+    let triage = null;
 
     activityStart({ status: `${dryRun ? 'Refinement dry run' : 'Refining reply'} · ${char.name}`, clearLog: true });
     try {
@@ -554,7 +689,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
         if (!isCurrentDraft()) return null;
         profile = getStoredProfile(key);
         // Profile runs clear the step row, so restore it after bootstrap.
-        activitySteps({ names: steps.map(s => s.name || 'Unnamed pass') });
+        activitySteps({ names: chipNames });
         activityEntry({
             title: profile
                 ? `Living profile loaded — ${Object.keys(profile.fields ?? {}).length} fields`
@@ -562,11 +697,27 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
             tone: 'info',
         });
 
+        if (triaging) {
+            const result = await runTriage({ char, profile, arr, messageId, settings, steps, draft: workingDraft, originalDraft, control, isCurrentDraft, markTriage });
+            if (!result) return null;
+            ({ triage, stat: triageStat } = result);
+            if (triage.ok) stepOutputs[TRIAGE_NAME] = result.output;
+            else notices.push(`${TRIAGE_NAME}: ${result.reason} Every automatic pass ran.`);
+        }
+        const selected = new Set(selectTriagedSteps(steps, triage));
+
         // Refinement is inherently sequential: every pass refines the previous draft.
         for (let index = 0; index < steps.length; index++) {
             if (!isCurrentDraft()) return null;
             const step = steps[index];
-            const label = step.name || 'Unnamed pass';
+            const label = passLabel(step);
+            if (!selected.has(step)) {
+                stepStats[index] = { name: label, chars: 0, elapsedMs: 0, skipped: true, issues: ['Triage found nothing for this pass.'] };
+                markStep(index, 'skipped');
+                continue;
+            }
+            // A guided pass carries the user's instructions; others get triage's findings.
+            const passFindings = step.findings ?? (triage?.ok ? formatFindings(triage.findings[label]) : '');
             let phase = '';
             const reportProgress = snapshot => {
                 if (passControl.signal.aborted || !isCurrentDraft()) return;
@@ -577,8 +728,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
                 activityStatus(status);
                 setVeilStatus(messageId, status);
             };
-            activityStepState(index, 'running');
-            setVeilStep(messageId, index, 'running');
+            markStep(index, 'running');
             const startedAt = Date.now();
             const currentDraft = workingDraft;
             const passControl = createGenerationControl();
@@ -601,9 +751,13 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
                     stepsList: steps, step,
                     currentDraft: surgical ? numberedDraft(currentDraft) : currentDraft,
                     draftPlain: currentDraft,
-                    originalDraft, draftMessageId: messageId,
+                    originalDraft, draftMessageId: messageId, findings: passFindings,
                 });
-                const text = substituteParamsSafe(expandMacros(step.prompt, resolve));
+                // Triage findings reach the pass through {{findings}}, or are appended when its
+                // prompt does not place them itself (presets written before triage existed).
+                const findingsNote = passFindings && !/\{\{\s*findings\s*\}\}/i.test(String(step.prompt))
+                    ? `${step.findings != null ? 'The author wants these changes' : 'Triage findings for this pass'} (fix these; leave everything else as it is unless it is clearly wrong):\n${passFindings}` : '';
+                const text = substituteParamsSafe([expandMacros(step.prompt, resolve), findingsNote].filter(Boolean).join('\n\n'));
                 let output;
                 let extracted;
                 let attempts = 0;
@@ -639,8 +793,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
                     if (!issues.length) break;
                     activityEntry({ title: `Pass "${label}" rejected`, text: issues.join('\n'), tone: 'error' });
                     stepStats[index] = { name: label, chars: 0, elapsedMs: Date.now() - startedAt, failed: true, attempts, issues };
-                    activityStepState(index, 'failed');
-                    setVeilStep(messageId, index, 'failed');
+                    markStep(index, 'failed');
                     activityStatus(`Pass rejected · ${label} · awaiting retry or skip`);
                     setVeilStatus(messageId, `Pass rejected · ${label} · awaiting retry or skip`);
                     const decision = await reviewRefinementPass(label, issues, output, passControl.signal);
@@ -648,8 +801,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
                     if (decision === 'accept') break;
                     if (decision === 'skip') { passControl.skipped = true; passControl.cancel(); }
                     throwIfAborted(passControl.signal);
-                    activityStepState(index, 'running');
-                    setVeilStep(messageId, index, 'running');
+                    markStep(index, 'running');
                     activityStatus(`Retrying pass ${index + 1}/${steps.length} · ${label}`);
                     setVeilStatus(messageId, `Retrying pass ${index + 1}/${steps.length} · ${label}`);
                 }
@@ -661,15 +813,13 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
                 if (output && !hasRefinedPayload(output, draftBlocks)) {
                     stepOutputs[step.name] = '';
                     stepStats[index] = { name: label, chars: 0, elapsedMs: Date.now() - startedAt, skipped: true, attempts };
-                    activityStepState(index, 'skipped');
-                    setVeilStep(messageId, index, 'skipped');
+                    markStep(index, 'skipped');
                     activityEntry({ title: `Pass "${label}" skipped · no revised reply returned`, tone: 'info', text: output });
                     continue;
                 }
                 stepOutputs[step.name] = output;
                 stepStats[index] = { name: label, chars: output.length, elapsedMs: Date.now() - startedAt, failed: false, attempts };
-                activityStepState(index, 'done');
-                setVeilStep(messageId, index, 'done');
+                markStep(index, 'done');
                 // Surgical passes log the edit footprint ("2 of 7 paragraphs") —
                 // the whole speed argument of the mode — full passes log chars.
                 const patch = draftBlocks ? parseDraftEdits(output) : null;
@@ -704,22 +854,19 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
                 if (isAbortError(error)) {
                     if (passControl.skipped && !control.signal.aborted && isCurrentDraft()) {
                         stepStats[index] = { ...stepStats[index], name: label, chars: 0, elapsedMs: Date.now() - startedAt, skipped: true };
-                        activityStepState(index, 'skipped');
-                        setVeilStep(messageId, index, 'skipped');
+                        markStep(index, 'skipped');
                         activityEntry({ title: `Pass "${label}" skipped · kept the last accepted draft`, tone: 'info' });
                         continue;
                     }
                     if (!control.accepted || !isCurrentDraft()) return null;
                     stepStats[index] = { name: label, chars: 0, elapsedMs: Date.now() - startedAt, cancelled: true };
-                    activityStepState(index, 'skipped');
-                    setVeilStep(messageId, index, 'skipped');
+                    markStep(index, 'skipped');
                     break;
                 }
                 warn(`refinement step "${label}" failed`, error);
                 stepOutputs[step.name] = '';
                 stepStats[index] = { name: label, chars: 0, elapsedMs: Date.now() - startedAt, failed: true };
-                activityStepState(index, 'failed');
-                setVeilStep(messageId, index, 'failed');
+                markStep(index, 'failed');
                 activityFail(`Pass "${label}" failed — ${error?.message ?? error}`);
             } finally {
                 control.signal.removeEventListener('abort', cancelPass);
@@ -732,6 +879,7 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
         summary = changed
             ? (dryRun ? `Dry run · ${changed} pass(es) would revise the reply` : `Reply refined · ${changed} pass(es) applied`)
             : (dryRun ? 'Dry run · no pass would change the reply' : 'No pass changed the reply');
+        if (!changed && triage?.pass) summary = dryRun ? 'Dry run · triage found nothing to fix' : 'Triage found nothing to fix';
         if (control.accepted) summary = 'Refinement stopped · kept the last completed pass';
 
         if (!dryRun && changed) {
@@ -760,10 +908,11 @@ async function runRefinementNow(messageId, { dryRun, bootstrap, passes = null, m
         if (activeRefinement === control) activeRefinement = null;
         stepStats.forEach((stat, index) => {
             if (!stat.skipped && !stat.cancelled) return;
-            activityStepState(index, 'skipped');
-            if (veiled && isCurrentChat()) setVeilStep(messageId, index, 'skipped');
+            activityStepState(index + chipOffset, 'skipped');
+            if (veiled && isCurrentChat()) setVeilStep(messageId, index + chipOffset, 'skipped');
         });
-        recordLastRun({ char, profile, stepOutputs, stepStats, injectionText: workingDraft, notices }, dryRun ? 'dry run' : 'refinement');
+        const allStats = triageStat ? [triageStat, ...stepStats] : stepStats;
+        recordLastRun({ char, profile, stepOutputs, stepStats: allStats, injectionText: workingDraft, notices }, dryRun ? 'dry run' : 'refinement');
         // Failure reveals instantly; completion animates. message.mes always holds the
         // best draft saved so far, so both paths show real content.
         if (veiled && isCurrentChat()) revealVeil(messageId, { failed });

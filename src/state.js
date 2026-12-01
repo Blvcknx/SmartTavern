@@ -1,6 +1,7 @@
 // SmartTavern — settings, per-chat profile store, character resolution and shared helpers.
 import { getContext } from '../../../../extensions.js';
 import { FIELD_INJECT_MODES } from './lean-core.js';
+import { PASS_TRIGGERS } from './triage-core.js';
 
 export const MODULE_NAME = 'SmartTavern';
 export const LOG_PREFIX = '[SmartTavern]';
@@ -163,6 +164,85 @@ export const DEFAULT_UPDATER_MAX_TOKENS = 8192;
 // Field names that were implicitly held stable by the old hard-coded updater prompt.
 const LEGACY_STABLE_FIELDS = ['personality', 'aspirations', 'fears', 'values'];
 
+export const DEFAULT_TRIAGE_PROMPT = [
+    'You are the triage reviewer for the latest reply of {{char}} (the DRAFT) in an interactive story. You do not edit anything; you decide which editing passes the draft needs.',
+    '',
+    'Character profile:',
+    '{{definitions}}',
+    '',
+    'Recent conversation (context):',
+    '{{chat}}',
+    '',
+    'DRAFT (paragraphs are numbered):',
+    '{{draft}}',
+    '',
+    'Editing passes you can assign:',
+    '{{passes}}',
+    '',
+    'Report only concrete, fixable problems a reader would notice. For each one output exactly one tag:',
+    '<finding pass="Pass name" p="N">what is wrong and what it should become, in one sentence</finding>',
+    'Use p="0" when the problem is not tied to one paragraph. Assign each problem to the single pass whose focus fits best. Do not report matters of taste or things that already work. Never add actions, words or feelings for {{user}}.',
+    'If the draft needs no pass, output <audit>PASS</audit> and nothing else. Output only tags.',
+].join('\n');
+
+// Guided refinement: the user types what to fix and one surgical pass applies exactly that.
+export const DEFAULT_GUIDED_PROMPT = [
+    'You are editing the latest reply of {{char}} (the DRAFT) in an interactive story, following the author\'s instructions.',
+    '',
+    'Character definitions:',
+    '{{definitions}}',
+    '',
+    'Recent conversation (context):',
+    '{{chat}}',
+    '',
+    'DRAFT reply to edit (paragraphs are numbered):',
+    '{{draft}}',
+    '',
+    'The author wants these changes:',
+    '{{findings}}',
+    '',
+    'Task: Apply exactly what the author asked for, with the smallest edits that achieve it, and keep the result consistent with the character and the conversation. Leave everything the instructions do not touch as it is. Never add actions, words or feelings for {{user}} unless the author asks for it.',
+    TEXT_REPLACEMENT_INSTRUCTIONS,
+].join('\n');
+
+// Triage preset: three grouped surgical passes for the automatic triage. Their
+// focus lines are what the triage call reads; {{findings}} carries its report.
+const triagePassPrompt = (intro, context, task) => [
+    intro,
+    '',
+    ...context,
+    'DRAFT reply to refine (paragraphs are numbered):',
+    '{{draft}}',
+    '',
+    'Problems the reviewer found (fix these; change nothing else unless it is clearly wrong):',
+    '{{findings}}',
+    '',
+    task,
+    TEXT_REPLACEMENT_INSTRUCTIONS,
+].join('\n');
+export const TRIAGE_REFINEMENT_STEPS = Object.freeze([
+    {
+        name: 'Truth', enabled: true, role: 'assistant', profileId: '', lookback: 6, editMode: 'surgical', trigger: 'auto',
+        focus: 'character consistency (voice, psychology, motivation, knowledge) and logic (physical continuity, positions, objects, cause and effect, common sense)',
+        prompt: triagePassPrompt('You are fixing the latest reply of {{char}} (the DRAFT) for character truth and logic.',
+            ['Character definitions:', '{{definitions}}', '', 'Recent conversation (context):', '{{chat}}', ''],
+            'Task: Fix each listed problem so the draft agrees with the character definitions and the conversation: voice, psychology and motivation; positions, held objects, body states and cause and effect. Preserve every event, line of dialogue (including its meaning), pacing and formatting.'),
+    },
+    {
+        name: 'Craft', enabled: true, role: 'assistant', profileId: '', lookback: 4, editMode: 'surgical', trigger: 'auto',
+        focus: 'flat or vague passages that need a vivid concrete detail, or a dead moment where a natural, in-character beat (humor, a small gesture, a nudge) would help; never new plot',
+        prompt: triagePassPrompt('You are enriching the latest reply of {{char}} (the DRAFT) where the reviewer found it flat.',
+            ['Character definitions:', '{{definitions}}', '', 'Recent conversation (context):', '{{chat}}', ''],
+            'Task: For each listed spot, add a vivid concrete sensory detail or a small natural in-character beat. Keep additions short, never invent plot events, and never add actions, words or feelings for {{user}}.'),
+    },
+    {
+        name: 'Polish', enabled: true, role: 'assistant', profileId: '', lookback: 0, editMode: 'surgical', trigger: 'auto',
+        focus: 'repetition (repeated words, phrases, sentence openings, stock phrases), clumsy wording, grammar and punctuation',
+        prompt: triagePassPrompt('You are polishing the prose of the latest reply of {{char}} (the DRAFT).', [],
+            'Task: Fix each listed wording problem: repetition, stock phrases, clumsy sentences, grammar and punctuation. Do not alter events, actions or the meaning of dialogue, and do not add or remove information.'),
+    },
+]);
+
 export const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
     autoUpdate: true,
@@ -174,6 +254,20 @@ export const DEFAULT_SETTINGS = Object.freeze({
     replaceDescription: true,
     // Refinement post-edits the fresh reply after SillyTavern drafted it.
     refinementEnabled: true,
+    // Triage: one call reads the fresh draft and reports findings per pass; only flagged
+    // 'auto' passes (plus 'always' passes) run. Failure or garbage runs every pass.
+    triageEnabled: false,
+    triageProfileId: '',
+    triageLookback: 4,
+    triageReasoning: false,
+    triageSampling: { temperature: 0.3, repetition_penalty: 1, presence_penalty: 0, frequency_penalty: 0 },
+    triagePrompt: DEFAULT_TRIAGE_PROMPT,
+    // Guided refinement (typed instructions). Profile '' uses the first enabled pass's profile.
+    guidedProfileId: '',
+    guidedLookback: 6,
+    guidedReasoning: false,
+    guidedSampling: { temperature: 0.5, repetition_penalty: 1, presence_penalty: 0, frequency_penalty: 0 },
+    guidedPrompt: DEFAULT_GUIDED_PROMPT,
     // 'veiled' blurs the fresh reply in chat until the final pass lands (spoiler-free);
     // 'off' keeps the classic behavior where every pass lands visibly in the message.
     refinementDisplay: 'veiled',
@@ -268,7 +362,7 @@ function normalizeSettings(settings) {
         settings.refinementDisplay = 'veiled';
         changed = true;
     }
-    for (const key of ['veilAllowPeek', 'replaceDescription', 'refinementEnabled', 'fallbackToActive']) {
+    for (const key of ['veilAllowPeek', 'replaceDescription', 'refinementEnabled', 'fallbackToActive', 'triageEnabled', 'triageReasoning', 'guidedReasoning']) {
         if (typeof settings[key] !== 'boolean') {
             settings[key] = DEFAULT_SETTINGS[key];
             changed = true;
@@ -319,12 +413,42 @@ function normalizeSettings(settings) {
             step.editMode = editMode;
             changed = true;
         }
-        // Trigger: 'auto' (every fresh reply) or 'manual' (only when the user runs it).
-        const trigger = step.trigger === 'manual' ? 'manual' : 'auto';
+        // Trigger: 'auto' (when triage flags it; every fresh reply without triage),
+        // 'always' (every fresh reply) or 'manual' (only when the user runs it).
+        const trigger = PASS_TRIGGERS.includes(step.trigger) ? step.trigger : 'auto';
         if (step.trigger !== trigger) {
             step.trigger = trigger;
             changed = true;
         }
+        // One-line focus the triage call reads to decide whether this pass is needed.
+        if (typeof step.focus !== 'string') {
+            step.focus = '';
+            changed = true;
+        }
+    }
+    for (const key of ['triageProfileId', 'guidedProfileId']) {
+        if (typeof settings[key] !== 'string') {
+            settings[key] = '';
+            changed = true;
+        }
+    }
+    if (typeof settings.guidedPrompt !== 'string' || !settings.guidedPrompt.trim()) {
+        settings.guidedPrompt = DEFAULT_GUIDED_PROMPT;
+        changed = true;
+    }
+    const guidedLookback = clampInt(settings.guidedLookback, 0, 200, DEFAULT_SETTINGS.guidedLookback);
+    if (settings.guidedLookback !== guidedLookback) {
+        settings.guidedLookback = guidedLookback;
+        changed = true;
+    }
+    if (typeof settings.triagePrompt !== 'string' || !settings.triagePrompt.trim()) {
+        settings.triagePrompt = DEFAULT_TRIAGE_PROMPT;
+        changed = true;
+    }
+    const triageLookback = clampInt(settings.triageLookback, 0, 200, DEFAULT_SETTINGS.triageLookback);
+    if (settings.triageLookback !== triageLookback) {
+        settings.triageLookback = triageLookback;
+        changed = true;
     }
     const genRetries = clampInt(settings.genRetries, 0, 5, 2);
     if (settings.genRetries !== genRetries) {

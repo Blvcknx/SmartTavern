@@ -78,7 +78,8 @@ Everything is summoned as a compact panel over the chat window:
 | --- | --- |
 | Enable SmartTavern | Master toggle |
 | Enable automatic refinement | Runs the automatic passes after each fresh reply (on by default). Manual refinement works even when this is off |
-| Pass trigger (per pass) | **Runs: Automatically** (default) or **Only when I trigger it**. Manual passes never run after a reply; see [Manual refinement](#manual-refinement) |
+| Pass trigger (per pass) | **Runs: Automatically** (default; with Triage on, only when triage flags it), **Always** (every fresh reply, even with Triage on) or **Only when I trigger it**. Manual passes never run after a reply; see [Manual refinement](#manual-refinement) |
+| Triage (Passes tab) | One call reads the fresh reply and decides which automatic passes it needs; see [Triage](#triage) |
 | Edit mode (per pass) | **Surgical edits** (default) or **Full rewrite**; see [Surgical refinement](#surgical-refinement-edit-modes) |
 | Refinement display | **Veiled** (default): the fresh reply is blurred until the final pass lands, with pass chips on the message and a hold-to-peek button. **Off**: every pass lands visibly |
 | Allow hold-to-peek | Shows the hold-to-peek button on the veil (on by default) |
@@ -114,6 +115,16 @@ The activity log is cleared at the start of each refinement run (setting **Clear
 
 Manual runs never trigger the profile auto-update; it follows only automatic replies.
 
+### Triage
+
+With **Triage** on (Passes tab, off by default), every fresh reply first goes to one triage call. It sees the profile, the last few messages (**Triage chat lookback**, 4 by default), the numbered draft and the list of your automatic passes with their one-line **Focus** (set it on each pass card). It answers with tags such as `<finding pass="Truth" p="3">She cannot see the door from the bed.</finding>`, or `<audit>PASS</audit>` when nothing needs fixing. Only the flagged passes run, plus passes set to **Always**; each flagged pass gets its findings through `{{findings}}` (appended to the prompt when the prompt does not place them itself, so older passes work too). Triage only picks from your passes and never invents new ones. If its answer is unusable (an error, prose, only unknown pass names), every automatic pass runs and the activity log says why. **Skip pass** on the triage chip does the same. Manual and guided runs never triage.
+
+The triage call can use its own connection profile (a cheap, fast model is fine), its own reasoning switch and an editable prompt. **Triage preset** replaces your pass list with three grouped surgical passes made for it, and turns Triage on: **Truth** (character consistency and logic), **Craft** (vivid concrete details and small natural in-character beats, never new plot) and **Polish** (repetition and wording). The default **Refinement preset** stays as it was.
+
+### Guided refinement
+
+Pick **Guided…** in a message's refine menu, type what should change (for example "She would never apologize here, make her deflect with a joke"), and one surgical pass applies exactly that to the message. The wand-menu picker has the same text box (leave it empty to run passes instead), and `/smarttavern-guide <what to fix>` does it for the last character message (without text it opens the box). Your text reaches the guided prompt as `{{findings}}`. The guided pass has its own connection profile (default: the profile of your first enabled pass that pins one), lookback, reasoning switch and prompt in the Passes tab. Like manual refinement it works on any character message and needs no fresh reply.
+
 ### Refinement guardrails
 
 Every completed refinement pass is checked only for an empty reply payload. An explicit `<audit>PASS</audit>` without a reply wrapper keeps the current draft. There are no length, similarity, placeholder, repetition, or tag-format filters for refinement. Other internal calls retain their generation sanity checks.
@@ -134,6 +145,8 @@ Each refinement pass streams progress to the activity display and the reply veil
 | `{{chat}}` / `{{chat:N}}` | The last N messages as `Name: text` (the message being refined is excluded) |
 | `{{field:Name}}` | A single profile field (case-insensitive) |
 | `{{step:Pass Name}}` / `{{steps}}` | An earlier pass's raw output / all earlier pass outputs as `[Name]` blocks |
+| `{{findings}}` | Triage's findings for this pass as `- (pN) text` lines (empty without triage); the typed instructions in a guided run |
+| `{{passes}}` | Triage prompt only: the automatic passes as `- Name: focus` lines |
 | `{{draft}}` / `{{original_draft}}` | The current working draft / the original reply before any pass touched it. In surgical passes `{{draft}}` renders the numbered paragraphs; `{{draft_plain}}` gives the unnumbered working draft, `{{draft_paragraphs}}` forces the numbered rendering in any pass |
 
 Unknown macros are left intact for SillyTavern's own substitution pass. Macros of removed features (`{{scene}}`, `{{story}}`, `{{must}}`, `{{style}}`, `{{needs}}`, `{{expansions}}`, …) are no longer resolved by SmartTavern; remove them from custom passes. The Results tab shows each pass's raw output and the final refined reply.
@@ -178,14 +191,14 @@ Each pass **and** the profile updater can pin any saved **Connection Manager pro
 
 ## Slash commands
 
-`/smarttavern-profile`, `/smarttavern-update`, `/smarttavern-rebuild`, `/smarttavern-reset` (optional character name), `/smarttavern-refine [pass name]`, `/smarttavern-run` (refinement dry run) and `/smarttavern-hud`. Each also has an `/st-…` alias.
+`/smarttavern-profile`, `/smarttavern-update`, `/smarttavern-rebuild`, `/smarttavern-reset` (optional character name), `/smarttavern-refine [pass name]`, `/smarttavern-guide [what to fix]`, `/smarttavern-run` (refinement dry run) and `/smarttavern-hud`. Each also has an `/st-…` alias.
 
 ## Storage & privacy
 
 - Global config: `extensionSettings.smarttavern` (in `settings.json`).
 - Profiles: `chatMetadata.smarttavern = { version, profiles: { [avatar]: { fields, createdAt, updatedAt, source, lastDiff? } } }`, saved with the chat and invisible to the character card. `lastDiff` records the field-level before/after of the most recent background update.
 - No secrets are stored; connection profiles reference the Connection Manager's own records.
-- Every refined reply makes up to `1 (bootstrap) + automatic passes` extra LLM calls, plus background profile updates and any retries or connection fallbacks. Mind your provider quota.
+- Every refined reply makes up to `1 (bootstrap) + 1 (triage, when on) + automatic passes` extra LLM calls, plus background profile updates and any retries or connection fallbacks. Mind your provider quota.
 
 ## Caveats
 
@@ -197,7 +210,7 @@ Each pass **and** the profile updater can pin any saved **Connection Manager pro
 
 ## Roadmap
 
-Automatic refinement triage: one cheap call reads the draft, reports concrete findings per category (character consistency, logic, vivid description, repetition, an "Entertainer" pass), and only the passes with findings run. Hard per-field locks (Stable is a soft lock); update-diff preview before applying.
+Gating the Craft pass (only when the reply is flat, or every N replies, with memory of recent additions so it does not repeat itself). A simple length guard for refinement. Hard per-field locks (Stable is a soft lock); update-diff preview before applying.
 
 ## License
 

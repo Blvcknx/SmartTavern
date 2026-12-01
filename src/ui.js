@@ -7,7 +7,7 @@ import {
     showProfilePopup, showRunResults, runUpdateCommand, runRebuildCommand, runResetCommand,
 } from './panel.js';
 import { initProgress } from './progress.js';
-import { initRefineButton, runRefineCommand } from './refine-ui.js';
+import { initRefineButton, runRefineCommand, runGuideCommand } from './refine-ui.js';
 
 export function initUI() {
     $('#extensions_settings2').append(buildDrawerHtml());
@@ -121,6 +121,7 @@ function registerSlashCommands() {
         { name: 'smarttavern-reset', help: 'Delete the stored profile for a character', run: (arg) => runResetCommand(arg) },
         { name: 'smarttavern-run', help: 'Dry-run every enabled refinement pass on the last character message and show raw outputs', run: (_arg) => showRunResults() },
         { name: 'smarttavern-refine', help: 'Run refinement passes on the last character message now (optional pass name; default all enabled passes)', run: (arg) => runRefineCommand(arg) },
+        { name: 'smarttavern-guide', help: 'Guided refinement of the last character message: describe what to fix (no text opens a text box)', run: (arg) => runGuideCommand(arg) },
         { name: 'smarttavern-hud', help: 'Toggle the SmartTavern floating panel', run: (_arg) => togglePanel() },
     ];
 

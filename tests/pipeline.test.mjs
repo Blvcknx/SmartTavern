@@ -51,7 +51,7 @@ async function harness(settings = {}, respond = async () => ({ content: 'GENERAT
         progress: 'export const activityStart = () => {}; export const activityStatus = status => { context.activityStatuses.push(status); }; export const activityEntry = entry => { context.activityEntries.push(entry); }; export const activityFail = () => {}; export const activityEnd = options => { context.activityEnds.push(options); }; export const activitySteps = () => {}; export const activityStepState = () => {}; export const activityRefinementControls = () => {};',
         veil: `export const applyVeil = () => { context.veilApplied = (context.veilApplied ?? 0) + 1; return ${veiled}; }; export const setVeilStep = () => {}; export const setVeilStatus = (_id, status) => { context.veilStatuses.push(status); }; export const revealVeil = () => {}; export const dismissVeil = () => {}; export const dismissAllVeils = () => {}; export const disarmPreVeil = () => {}; export const armPreVeil = () => { context.preVeilArmed = (context.preVeilArmed ?? 0) + 1; };`,
     };
-    for (const name of ['pipeline', 'state', 'gen', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'lean-core']) {
+    for (const name of ['pipeline', 'state', 'gen', 'description', 'profiles', 'refinement-checks', 'refinement-edits', 'lean-core', 'triage-core']) {
         sources[name] = await readFile(new URL(`../src/${name}.js`, import.meta.url), 'utf8');
     }
     for (const [name, source] of Object.entries(sources)) {
@@ -1173,4 +1173,70 @@ test('saved settings of removed features are left untouched', async () => {
     assert.equal(settings.agentEngine, 'gm');
     assert.equal(settings.needsEnabled, true);
     assert.ok(Array.isArray(settings.refinementSteps) && settings.refinementSteps.length > 0);
+});
+
+const auto = (name, prompt, extra = {}) => ({ ...step(name, prompt), trigger: 'auto', ...extra });
+
+test('triage runs first and only flagged passes run, each with its findings', async () => {
+    const h = await harness({
+        triageEnabled: true, triageProfileId: 'model',
+        refinementSteps: [auto('Truth', 'T {{findings}} {{draft}}', { focus: 'logic' }), auto('Craft', 'C {{draft}}'), auto('Polish', 'P {{draft}}', { trigger: 'always' })],
+    }, async (_messages, n) => n === 1
+        ? { content: '<finding pass="Truth" p="1">she cannot see the door</finding>' }
+        : { content: `<revised_reply>Edit ${n}</revised_reply>` });
+    h.savedChat.push({ name: 'Alice', mes: 'Draft' });
+    h.pipeline.markFreshGeneration();
+    const result = await h.pipeline.runRefinementPipeline(1);
+    assert.equal(h.requests.length, 3);
+    const triagePrompt = JSON.stringify(h.requests[0].messages);
+    assert.match(triagePrompt, /- Truth: logic/);
+    assert.match(triagePrompt, /- Craft/);
+    assert.doesNotMatch(triagePrompt, /- Polish/);
+    assert.match(JSON.stringify(h.requests[1].messages), /T - \(p1\) she cannot see the door/);
+    assert.match(JSON.stringify(h.requests[2].messages), /^(?!.*Triage findings).*P /s);
+    assert.deepEqual(Object.keys(result.stepOutputs), ['Triage', 'Truth', 'Polish']);
+    assert.equal(h.savedChat[1].mes, 'Edit 3');
+});
+
+test('triage PASS skips auto passes; an unusable triage runs every automatic pass', async () => {
+    const pass = await harness({ triageEnabled: true, triageProfileId: 'model', refinementSteps: [auto('Truth', '{{draft}}'), auto('Craft', '{{draft}}')] },
+        async () => ({ content: '<audit>PASS</audit>' }));
+    pass.savedChat.push({ name: 'Alice', mes: 'Draft' });
+    pass.pipeline.markFreshGeneration();
+    const r1 = await pass.pipeline.runRefinementPipeline(1);
+    assert.equal(pass.requests.length, 1);
+    assert.equal(r1.changed, 0);
+    assert.equal(pass.pipeline.getLastRunResults().refinement.stepStats.filter(s => s.skipped).length, 2);
+
+    const junk = await harness({ triageEnabled: true, triageProfileId: 'model', refinementSteps: [auto('Truth', 'T {{draft}}'), auto('Craft', 'C {{draft}}')] },
+        async (_m, n) => (n === 1 ? { content: 'Looks okay overall.' } : { content: `<revised_reply>Edit ${n}</revised_reply>` }));
+    junk.savedChat.push({ name: 'Alice', mes: 'Draft' });
+    junk.pipeline.markFreshGeneration();
+    await junk.pipeline.runRefinementPipeline(1);
+    assert.equal(junk.requests.length, 3);
+    assert.equal(junk.savedChat[1].mes, 'Edit 3');
+    assert.match(junk.pipeline.getLastRunResults().refinement.notices.join(' '), /Every automatic pass ran/);
+});
+
+test('manual runs never triage', async () => {
+    const h = await harness({ triageEnabled: true, refinementSteps: [auto('Truth', '{{draft}}')] }, revise('Manual'));
+    h.savedChat.push({ name: 'Alice', mes: 'Draft' });
+    await h.pipeline.runRefinementPipeline(1, { passes: ['Truth'] });
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.savedChat[1].mes, 'Manual');
+});
+
+test('guided refinement applies typed instructions as one surgical pass on any reply', async () => {
+    const h = await harness({ triageEnabled: true, guidedLookback: 0, refinementSteps: [{ ...auto('Truth', '{{draft}}'), profileId: 'model' }] },
+        async () => ({ content: '<replace id="1"><find>smiles</find><with>scowls</with></replace>' }));
+    h.savedChat.push({ name: 'Alice', mes: 'She smiles.', extra: { smarttavernRefined: true } }, { is_user: true, name: 'User', mes: 'Later' });
+    const result = await h.pipeline.runGuidedRefinement(1, '  She is angry, no smiling.  ');
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].id, 'model');
+    const prompt = JSON.stringify(h.requests[0].messages);
+    assert.match(prompt, /The author wants these changes:\\nShe is angry, no smiling\./);
+    assert.match(prompt, /<p id=\\"1\\">She smiles\.<\/p>/);
+    assert.deepEqual(Object.keys(result.stepOutputs), ['Guided']);
+    assert.equal(h.savedChat[1].mes, 'She scowls.');
+    assert.equal(await h.pipeline.runRefinementPipeline(1, { guide: '   ' }), null);
 });

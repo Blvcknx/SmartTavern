@@ -4,11 +4,12 @@ import { getContext } from '../../../../extensions.js';
 import { getSettings } from './state.js';
 import { recentReplyOptions, passOptions } from './refine-core.js';
 import {
-    manualRefinementPassNames, refinementPassTrigger, effectiveRefinementSteps, runManualRefinement, findLastCharacterMessage,
+    manualRefinementPassNames, refinementPassTrigger, effectiveRefinementSteps, runManualRefinement, runGuidedRefinement, findLastCharacterMessage,
 } from './pipeline.js';
 
 const BUTTON_CLASS = 'smarttavern_refine_btn';
 const ALL_RESULT = 1000;
+const GUIDED_RESULT = 999;
 
 /** Adds the button to ST's message template (every rendered message clones it) and wires clicks. */
 export function initRefineButton() {
@@ -19,6 +20,7 @@ export function initRefineButton() {
     window.SmartTavern = Object.assign(window.SmartTavern ?? {}, {
         refineMessage: (messageId) => pickAndRefine(messageId),
         refinePassNames: () => manualRefinementPassNames(getSettings()),
+        guideMessage: (messageId, text) => (text ? runGuidedRefinement(messageId, text) : guideAndRefine(messageId)),
     });
     $(document).on('click', `.${BUTTON_CLASS}`, async function () {
         const id = Number($(this).closest('.mes').attr('mesid'));
@@ -32,29 +34,42 @@ export function matchPassName(arg, names = manualRefinementPassNames()) {
     return names.find(n => n.trim().toLowerCase() === wanted) ?? null;
 }
 
-/** Pass list shared by the per-message picker and the reply picker: { names, options } or null. */
+/** Pass list shared by the per-message picker and the reply picker: { names, options } (options empty without passes). */
 function loadPassChoices() {
     const names = manualRefinementPassNames(getSettings());
-    if (!names.length) {
-        toastr.warning('No refinement passes are enabled.', 'SmartTavern');
-        return null;
-    }
+    if (!names.length) return { names, options: [] };
     const triggers = new Map(effectiveRefinementSteps(getSettings()).map(s => [s.name || 'Unnamed pass', refinementPassTrigger(s)]));
     return { names, options: passOptions(names, triggers) };
 }
 
-/** Menu: "All enabled passes" plus each enabled pass; runs the choice on `messageId`. */
+const GUIDE_PLACEHOLDER = 'e.g. She would never apologize here, make her deflect with a joke. Paragraph 3 repeats "smirk".';
+
+/** Guided refinement: a text box for what to fix, then one surgical pass applies it to `messageId`. */
+export async function guideAndRefine(messageId) {
+    const context = getContext();
+    const popup = new context.Popup('<h3>SmartTavern: guided refinement</h3><p>Describe what should change in this reply. Everything else stays as it is.</p>',
+        context.POPUP_TYPE.INPUT, '', { rows: 6, okButton: 'Refine', cancelButton: 'Cancel' });
+    popup.mainInput?.setAttribute?.('placeholder', GUIDE_PLACEHOLDER);
+    const text = await popup.show();
+    if (typeof text !== 'string' || !text.trim()) return null;
+    return await runGuidedRefinement(messageId, text);
+}
+
+/** Menu: "Guided…", "All enabled passes" plus each enabled pass; runs the choice on `messageId`. */
 export async function pickAndRefine(messageId) {
     const context = getContext();
     const choices = loadPassChoices();
-    if (!choices) return null;
     const content = document.createElement('div');
     const title = document.createElement('h3');
     title.textContent = 'SmartTavern: refine this message';
     content.append(title);
-    const customButtons = choices.options.map((opt, i) => ({ text: opt.label, result: ALL_RESULT + i, appendAtEnd: false }));
+    const customButtons = [
+        { text: 'Guided…', result: GUIDED_RESULT, appendAtEnd: false },
+        ...choices.options.map((opt, i) => ({ text: opt.label, result: ALL_RESULT + i, appendAtEnd: false })),
+    ];
     const popup = new context.Popup(content, context.POPUP_TYPE.TEXT, '', { okButton: false, cancelButton: 'Cancel', customButtons });
     const result = await popup.show();
+    if (result === GUIDED_RESULT) return await guideAndRefine(messageId);
     if (!Number.isInteger(result) || result < ALL_RESULT) return null;
     const picked = choices.options[result - ALL_RESULT]?.value ?? null;
     return await runManualRefinement(messageId, picked === null ? null : [picked]);
@@ -69,10 +84,13 @@ export async function pickMessageAndRefine() {
         return null;
     }
     const choices = loadPassChoices();
-    if (!choices) return null;
     const content = document.createElement('div');
     const title = document.createElement('h3');
     title.textContent = 'SmartTavern: refine a reply';
+    const guideBox = document.createElement('textarea');
+    guideBox.className = 'text_pole';
+    guideBox.rows = 4;
+    guideBox.placeholder = GUIDE_PLACEHOLDER;
     const replySelect = document.createElement('select');
     replySelect.className = 'text_pole';
     replies.forEach(r => replySelect.add(new Option(r.label, String(r.id))));
@@ -86,10 +104,17 @@ export async function pickMessageAndRefine() {
         l.style.margin = '8px 0 4px';
         return [l, el];
     };
-    content.append(title, ...label('Reply', replySelect), ...label('Refinement', passSelect));
+    content.append(title, ...label('Reply', replySelect), ...label('What to fix (guided; leave empty to run the pass below)', guideBox));
+    if (choices.options.length) content.append(...label('Refinement', passSelect));
     const popup = new context.Popup(content, context.POPUP_TYPE.TEXT, '', { okButton: 'Refine', cancelButton: 'Cancel' });
     const result = await popup.show();
     if (!result) return null;
+    const guide = guideBox.value.trim();
+    if (guide) return await runGuidedRefinement(Number(replySelect.value), guide);
+    if (!choices.options.length) {
+        toastr.warning('No refinement passes are enabled. Type what to fix to run a guided refinement.', 'SmartTavern');
+        return null;
+    }
     const picked = choices.options[Number(passSelect.value)]?.value ?? null;
     return await runManualRefinement(Number(replySelect.value), picked === null ? null : [picked]);
 }
@@ -114,4 +139,16 @@ export async function runRefineCommand(arg) {
         return null;
     }
     return await runManualRefinement(arr.indexOf(target), picked);
+}
+
+/** /smarttavern-guide <what to fix>: guided refinement of the last character message. */
+export async function runGuideCommand(arg) {
+    const arr = getContext().chat ?? [];
+    const target = findLastCharacterMessage(arr);
+    if (!target) {
+        toastr.warning('There is no character message to refine.', 'SmartTavern');
+        return null;
+    }
+    const text = String(arg ?? '').trim();
+    return text ? await runGuidedRefinement(arr.indexOf(target), text) : await guideAndRefine(arr.indexOf(target));
 }

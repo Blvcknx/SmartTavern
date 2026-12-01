@@ -966,3 +966,23 @@
 .mes[is_system="true"] .smarttavern_refine_btn {
     display: none;
 }
+
+/* Triage and guided refinement blocks (Passes tab) */
+.smarttavern_auto_block {
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+}
+.smarttavern_prompt_details summary {
+    cursor: pointer;
+    opacity: 0.8;
+    margin: 4px 0;
+}
+.smarttavern_step_focus {
+    width: 100%;
+    margin: 4px 0;
+}
+.smarttavern_step_card.collapsed .smarttavern_step_focus {
+    display: none;
+}
